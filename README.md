@@ -3,66 +3,75 @@
 ![Rust](https://img.shields.io/badge/Rust-000000?style=flat&logo=rust&logoColor=white)
 ![Flutter](https://img.shields.io/badge/Flutter-02569B?style=flat&logo=flutter&logoColor=white)
 ![Remote Desktop](https://img.shields.io/badge/Remote%20Desktop-8A2BE2?style=flat)
-![Multi-Seat](https://img.shields.io/badge/Multi--Seat%20%26%20Virtual%20Desktops-00A896?style=flat)
+![Multi-Seat](https://img.shields.io/badge/Multi--Seat%20%26%20Co--op-00A896?style=flat)
+![Zero-Knowledge](https://img.shields.io/badge/Zero--Knowledge%20E2EE-1D3557?style=flat)
 ![Ultra-Low Latency](https://img.shields.io/badge/Ultra--Low%20Latency-E63946?style=flat)
 ![Windows 10/11](https://img.shields.io/badge/Windows%2010%2F11-0078D6?style=flat&logo=windows&logoColor=white)
 ![Linux](https://img.shields.io/badge/Linux-FCC624?style=flat&logo=linux&logoColor=black)
 ![Android](https://img.shields.io/badge/Android-3DDC84?style=flat&logo=android&logoColor=white)
 ![In Development](https://img.shields.io/badge/In%20Development-FFA500?style=flat)
 
-Cross-platform, ultra-low-latency remote desktop, game/application streaming, and isolated virtual workspace (Multi-Seat) platform for **Windows**, **Linux**, and **Android**. Built with a high-performance **Rust** core and a **Flutter** UI for complete control over video, audio, input, virtual displays, multi-PC sessions, and granular access permissions.
+Cross-platform, ultra-low-latency remote desktop, game/application streaming, **Virtual Couch Co-op**, **Second Monitor / Graphics Tablet**, and isolated **Multi-Seat Virtual Workspaces** for **Windows**, **Linux**, and **Android**. Built with a high-performance **Rust** core, a **Zero-Knowledge** signaling server, and a **Flutter** UI.
 
 ---
 
 ## Features
 
-### Isolated Virtual Desktops & Multi-Seat (Single PC)
-* **Play & work simultaneously on one PC:** Spin up isolated virtual desktops with dedicated virtual monitors, independent input routing, and separate audio buses — so one person can work on the physical display while another plays a game or works remotely on the same machine without stealing window focus, cursor, or sound.
-* **Dynamic virtual displays:** Automatically create virtual monitors (Windows IddCx / Virtual Display Driver & Linux headless Wayland/`gamescope` outputs) matched to the exact resolution and refresh rate of the connecting client (including mobile aspect ratios).
-* **App launch & window transfer:** Launch games/apps directly inside an isolated workspace or move already open windows between physical and virtual displays.
+### Isolated Virtual Desktops, Multi-Seat & Virtual Couch Co-op
+* **Play & work simultaneously on one PC:** Spin up isolated virtual desktops with dedicated virtual monitors, independent input routing, and separate audio buses — one person works on the physical display while another plays or works remotely on the same machine without stealing focus, cursor, or sound.
+* **Virtual Couch Co-op (Local Co-op over Network):** Host a split-screen game or multi-seat workspaces while connecting PC and Android players automatically receive virtual gamepad slots (P1–P4). Includes **live slot hot-swapping (`Player 1 ↔ Player 2`)** right from the overlay if a game picks up the wrong controller order.
+* **Smart Window Transfer:** Press a global hotkey or tray button (**"Send active window to friend's session"**) to quickly share a browser, IDE, or game onto a virtual display without exposing your entire desktop.
 
-### Access Control & Accountless Mode
-* **Account-based access tiers:** Organize devices and contacts into **Own Devices**, **Close Friends**, and **Friends**, with fully customizable permission matrices per group or individual device — including restricting guests strictly to an isolated virtual workspace without exposing the host's main desktop.
-* **No-account quick connect:** Every device gets a unique cryptographic **Device ID** for instant peer-to-peer connections with PIN protection and restricted guest permissions.
-* **End-to-end encryption:** All video, audio, and control streams are encrypted with modern E2EE protocols.
+### Second Monitor / Graphics Tablet & Mobile Gyroscope
+* **Second Monitor / Graphics Tablet Mode:** Turn any Android tablet or phone into an extra virtual display over **USB (`adb reverse` for minimum latency)**, **Bluetooth**, **LAN**, or **Internet** — with full stylus passthrough (coordinates, pressure, tilt, hover, palm rejection).
+* **Android Gyroscope Input:** Forward phone gyro data directly into virtual DualShock 4 motion axes (steering wheel / motion controls) or smooth relative mouse movement for aim assist.
 
-### Ultra-Low-Latency Streaming
-* **Hardware acceleration:** Native capture and zero-copy encoding/decoding via DXGI / Windows Graphics Capture, PipeWire / DMA-BUF / X11, NVENC, AMF, Intel QSV, VA-API, and Android MediaCodec.
-* **Full stream control:** Configure resolution, FPS (30–240 Hz), bitrate, codec (H.264 / HEVC / AV1), and color space on the fly.
-* **Real-time Adaptive Bitrate (ABR):** Automatically adjusts bitrate, frame rate, and resolution scaling during active sessions without dropping the connection.
+### Access Control, Expiring Invites & Spectator Mode
+* **Account tiers & accountless Device ID:** Organize contacts into **Own Devices**, **Close Friends**, and **Friends** with granular permission matrices — or connect without an account using a unique cryptographic **Device ID** and PIN.
+* **One-Time Expiring Scoped Invites:** Generate links or short codes like *"2-hour access ONLY to the Blender window / ONLY to Workspace #2"* that automatically revoke upon expiration.
+* **Spectator Mode & One-Click Handover:** Viewers watch the stream and draw temporary annotations or use a laser pointer on screen without hijacking the real mouse — ideal for pair programming and remote help, with instant control handover on demand.
+* **Default Clipboard & File Guard:** Separate permission toggles for **text**, **images**, and **drag-and-drop files** (disabled by default for guests), plus an active filter preventing guests from pulling the host's main desktop clipboard.
+* **Host Active Capture Indicator:** A compact, non-minimizable on-screen bar/border showing who is connected, which screen or window is being captured, and whether the microphone is active — with a one-click **instant kill-switch**.
 
-### Multi-Session & Application Isolation
-* **Multi-PC workspace:** Connect to multiple host machines (or multiple virtual desktops on one host) simultaneously from a single client with split-screen layouts and independent input routing.
-* **Per-app & per-monitor streaming:** Share full physical displays, virtual workspaces, or specific already-running windows and games — isolating video, input, and application audio.
+### Security & Privacy Architecture
+* **TOFU Key Pinning:** Peer public keys are stored locally in OS secure storage (**Windows Credential Manager**, **Linux Secret Service**, **Android Keystore**) and verified on every connection. If a known Device ID's key unexpectedly changes, the session is blocked until manual confirmation — neutralizing compromised-server MITM attacks.
+* **Zero-Knowledge (Blind) Signaling Server:** The server only relays encrypted ICE/QUIC candidate envelopes and ephemeral routing tokens. It never stores session history, window names, app lists, or encryption keys.
+* **Guest Workspace Process Sandbox:** Apps inside guest workspaces run under a separate unprivileged OS context (Windows Restricted Token / Linux dedicated UID + `systemd` slice) with zero access to the host owner's home folder, browser profiles, SSH keys, or crypto wallets.
+* **Input Guard Shortcut Blocker:** Blocks dangerous system combinations (`Win+R`, `Ctrl+Shift+Esc`, `Alt+Tab`, `Win+X`, UAC dialogs) in guest sessions by default — preventing guests from spawning terminals over a single-window share.
+* **Host-Side PIN Brute-Force Protection & Forward Secrecy:** Exponential backoff on failed PIN attempts is enforced directly on the host, paired with ephemeral per-session encryption keys.
+* **Immutable Local Audit Log:** A local-only, hash-chained session log recording who connected, when, Device ID & key fingerprint, permissions used, transferred files, launched apps, and viewed window titles/sites — never uploaded to the cloud.
 
-### Deep Input Emulation & Control Builder
-* **Full virtual peripherals:** Keyboard (layout-independent scancodes), Mouse (absolute desktop, raw relative 3D gaming mode, and isolated virtual cursor), and virtual Gamepads (Xbox 360 / DualShock 4 via ViGEmBus & `uinput`).
-* **Input Guard:** Prevents remote keyboard/mouse events inside a virtual workspace from leaking into the host user's active windows.
-* **Visual layout editor (Android & PC):** Place, resize, and customize on-screen buttons, joysticks, touchpads, macros, deadzones, and key remappings right over a live stream. Save and share profiles as JSON.
+### Ultra-Low-Latency Streaming, Audio & Diagnostics
+* **Hardware-accelerated pipeline & ABR:** Zero-copy capture/encode/decode (DXGI/WGC, PipeWire/DMA-BUF, NVENC, AMF, QSV, VA-API, Android MediaCodec) with full resolution, FPS (30–240 Hz), bitrate, and codec (H.264/HEVC/AV1) control plus real-time Adaptive Bitrate.
+* **Live Stage-by-Stage Telemetry HUD:** Real-time overlay breaking down latency at every step — **Capture → Encode → Network (RTT + Jitter) → Decode → Render** — alongside the exact **ABR trigger reason** (packet loss, RTT spike, or encoder overload).
+* **Isolated Low-Latency Audio:** Sub-10ms Opus audio with WASAPI per-app loopback / Virtual Audio routing (Windows), per-workspace PipeWire virtual sinks (Linux), AAudio/Oboe (Android), mic passthrough with AEC/RNNoise/PTT, and multi-session mixing.
+* **Background-Safe & Game-Safe Stability:** Android Foreground Service with QUIC connection migration keeps sessions alive when switching apps; host watchdog resets stuck inputs and keeps games/workspaces alive during a configurable grace period on disconnect.
+* **Wake-on-LAN (Local & Relayed):** Wake sleeping PCs over local LAN or remotely via another online device on your network.
+* **Environment Pre-Flight Check (`wd-doctor`):** CLI command and in-app screen that checks NVENC/AMF/QSV/VA-API, virtual display drivers, audio devices, gamepad backend, `/dev/uinput`, and NAT type before starting the host.
 
-### Session Stability & Wake-on-LAN
-* **Background-safe on Android:** Persistent Foreground Service keeps connections alive when switching apps or locking the screen, resuming instantly via keyframe request and QUIC connection migration.
-* **Game-safe disconnects on Host:** Watchdog safely releases held keys/buttons and keeps virtual workspaces, games, and virtual controllers alive during a configurable grace period so games never crash or get stuck inputs on disconnect.
-* **Wake-on-LAN (Local & Relayed):** Wake sleeping PCs directly over LAN or remotely through another online device on your network.
+---
 
-### Low-Latency & Isolated Audio
-* **Opus audio pipeline:** Sub-10ms framing with adaptive jitter buffering, packet loss concealment (PLC/FEC), and A/V sync.
-* **Multi-Seat & per-app audio isolation:** Route each virtual desktop or isolated game through its own virtual audio sink/source (WASAPI Process Loopback / Virtual Audio Driver on Windows, per-workspace PipeWire sinks on Linux), forward microphones independently, and mix audio across multiple connected sessions.
+## Important Note on ViGEmBus (Windows)
+
+> **Driver Status Notice:** The upstream [`nefarius/ViGEmBus`](https://github.com/nefarius/ViGEmBus) repository on GitHub was **archived and retired on November 2, 2023**.  
+> Because of this, virtual controller emulation in `wd-input` is built behind an abstract **`GamepadBackend` trait** — ViGEmBus is treated strictly as a pluggable backend so a community replacement or custom World Desktop driver can be dropped in without rewriting the core.
 
 ---
 
 ## Access Tiers Overview
 
-| Permission | Own Device | Close Friends | Friends | Device ID (Guest) |
+| Permission | Own Device | Close Friends | Friends | Device ID / Scoped Invite |
 | :--- | :---: | :---: | :---: | :---: |
-| Full Physical Desktop & Multi-Monitor | Configurable | Configurable | Configurable | Restricted |
-| Isolated Virtual Desktop (Multi-Seat) | Yes | Configurable | Configurable | Configurable |
-| Specific Open App / Game Isolation | Yes | Yes | Yes | Yes |
-| Keyboard & Mouse Input | Configurable | Configurable | Configurable | Configurable |
-| Virtual Gamepad Slot | Configurable | Configurable | Configurable | Configurable |
+| Physical Desktop & Multi-Monitor | Configurable | Configurable | Configurable | Restricted |
+| Isolated Virtual Desktop (Sandboxed) | Yes | Configurable | Configurable | Configurable |
+| Specific Window / Game Share | Yes | Yes | Yes | Scoped / Timed |
+| Spectator Mode (Pointer & Annotations) | Yes | Yes | Yes | Yes |
+| Keyboard, Mouse, Stylus & Gyro Input | Configurable | Configurable | Configurable | Configurable |
+| Virtual Couch Co-op Gamepad Slot | Yes | Yes | Yes | Configurable |
+| Input Guard (Block `Win+R`, `Alt+Tab`, UAC) | Optional | Configurable | On by Default | Forced On |
+| Clipboard (Text / Images) & Drag-Drop Files | Configurable | Separate Toggles | Off by Default | Off by Default |
 | Isolated Audio & Mic Passthrough | Configurable | Configurable | Configurable | Configurable |
 | Wake-on-LAN & Power Control | Yes | Optional | No | No |
-| Auto-Accept Connection | Yes | Optional | No | PIN Required |
 
 ---
 
@@ -70,21 +79,23 @@ Cross-platform, ultra-low-latency remote desktop, game/application streaming, an
 
 ```text
 world-desktop/
-├── core/                  # Rust workspace (capture, workspaces, codecs, network, input, audio, FFI)
-│   ├── wd-protocol/       # Wire schemas, permissions, stream & workspace profiles
-│   ├── wd-crypto/         # Device IDs, key exchange, E2EE
-│   ├── wd-net/            # Low-latency QUIC/WebRTC transport, ABR, Wake-on-LAN
-│   ├── wd-workspace/      # Virtual displays & isolated Multi-Seat desktops (Windows/Linux)
-│   ├── wd-capture/        # DXGI/WGC (Windows), PipeWire/DMA-BUF/X11 (Linux), MediaCodec (Android)
+├── core/                  # Rust workspace
+│   ├── wd-protocol/       # Wire schemas, scoped invites, spectator pointer, stage telemetry
+│   ├── wd-crypto/         # Device IDs, TOFU key pinning, forward secrecy, PIN rate-limiter
+│   ├── wd-audit/          # Local-only tamper-evident (hash-chained) session audit log
+│   ├── wd-net/            # QUIC/WebRTC, USB (adb reverse) & Bluetooth transport, ABR, WoL
+│   ├── wd-workspace/      # Virtual displays, Multi-Seat desktops, guest OS process sandbox
+│   ├── wd-capture/        # DXGI/WGC (Windows), PipeWire/DMA-BUF/X11 (Linux), MediaCodec
 │   ├── wd-codec/          # NVENC, AMF, QSV, VA-API, software fallback
-│   ├── wd-input/          # Virtual keyboard, mouse, ViGEmBus / uinput gamepads, Input Guard
+│   ├── wd-input/          # Abstract GamepadBackend, Couch Co-op swap, gyro, stylus, Input Guard
 │   ├── wd-audio/          # Opus, WASAPI per-app loopback, PipeWire virtual sinks, AAudio/Oboe
-│   ├── wd-session/        # Multi-PC & Multi-Workspace session manager + disconnect watchdog
+│   ├── wd-session/        # Multi-PC & Multi-Workspace manager, clipboard guard, watchdog
+│   ├── wd-doctor/         # Pre-flight hardware, driver & NAT diagnostics (CLI + library)
 │   └── wd-ffi/            # flutter_rust_bridge bindings
-├── drivers/               # Virtual Display (IddCx), virtual audio & Linux seat/udev configs
-├── server/                # Signaling, auth, contacts, STUN/TURN & WoL relay
-├── app/                   # Flutter client, workspace manager & visual control builder
-└── scripts/               # Cross-platform build & packaging scripts
+├── drivers/               # Windows VDD (IddCx), virtual audio & Linux seat/sandbox/udev configs
+├── server/                # Zero-Knowledge signaling, STUN/TURN & WoL relay
+├── app/                   # Flutter client, host capture indicator, overlay & control builder
+└── scripts/               # Cross-platform build, USB tablet helper & packaging scripts
 ```
 
 ---
@@ -94,18 +105,21 @@ world-desktop/
 ### Prerequisites
 * **Rust** (stable toolchain + `cargo-ndk` for Android)
 * **Flutter SDK** (Windows, Linux, and Android targets)
-* **Windows Host:** [ViGEmBus](https://github.com/nefarius/ViGEmBus) (virtual gamepads), Virtual Display Driver (IddCx) & Virtual Audio Driver for isolated Multi-Seat workspaces
-* **Linux Host:** PipeWire, VA-API, `gamescope` / headless Wayland compositor, and `/dev/uinput` permissions
+* **Windows Host:** Virtual Display Driver (IddCx), Virtual Audio Driver, and a `GamepadBackend` driver (e.g., legacy ViGEmBus or compatible replacement)
+* **Linux Host:** PipeWire, VA-API, `gamescope` / headless Wayland compositor, `systemd`, and `/dev/uinput` permissions
 
-### Build Locally
+### Build Locally & Run Pre-Flight Check
 
 ```bash
 # Clone the repository
 git clone [https://github.com/teri-farti/world-desktop.git](https://github.com/teri-farti/world-desktop.git)
 cd world-desktop
 
-# Build Rust core
+# Build Rust core & diagnostics CLI
 cargo build --workspace --release
+
+# Run environment diagnostics before starting host
+./target/release/wd-doctor
 
 # Run Flutter app (Windows / Linux / Android)
 cd app
@@ -113,7 +127,7 @@ flutter pub get
 flutter run -d windows   # or linux / android
 ```
 
-### Self-Hosted Signaling Server
+### Self-Hosted Zero-Knowledge Signaling Server
 
 ```bash
 cd server
