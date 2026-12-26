@@ -1,0 +1,12 @@
+[display]
+backend = "IddCx"
+enabled = false
+max_monitors = 4
+
+[audio]
+virtual_endpoint_per_display = true
+enabled = false
+
+[ipc]
+pipe = '\\.\pipe\WorldDesktop.Vdd.v1'
+remote_clients = false

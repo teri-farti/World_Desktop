@@ -1,0 +1,16 @@
+[package]
+name = "wd-codec"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file.workspace = true
+
+[features]
+default = []
+windows = ["wd-protocol/windows", "wd-capture/windows"]
+linux = ["wd-protocol/linux", "wd-capture/linux"]
+android = ["wd-protocol/android", "wd-capture/android"]
+
+[dependencies]
+wd-protocol.workspace = true
+wd-capture.workspace = true

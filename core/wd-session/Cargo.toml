@@ -1,0 +1,23 @@
+[package]
+name = "wd-session"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file.workspace = true
+
+[features]
+default = []
+windows = ["wd-protocol/windows", "wd-crypto/windows", "wd-audit/windows", "wd-net/windows", "wd-workspace/windows", "wd-capture/windows", "wd-codec/windows", "wd-input/windows", "wd-audio/windows"]
+linux = ["wd-protocol/linux", "wd-crypto/linux", "wd-audit/linux", "wd-net/linux", "wd-workspace/linux", "wd-capture/linux", "wd-codec/linux", "wd-input/linux", "wd-audio/linux"]
+android = ["wd-protocol/android", "wd-crypto/android", "wd-audit/android", "wd-net/android", "wd-workspace/android", "wd-capture/android", "wd-codec/android", "wd-input/android", "wd-audio/android"]
+
+[dependencies]
+wd-protocol.workspace = true
+wd-crypto.workspace = true
+wd-audit.workspace = true
+wd-net.workspace = true
+wd-workspace.workspace = true
+wd-capture.workspace = true
+wd-codec.workspace = true
+wd-input.workspace = true
+wd-audio.workspace = true

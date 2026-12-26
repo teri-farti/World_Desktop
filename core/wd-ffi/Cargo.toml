@@ -1,0 +1,25 @@
+[package]
+name = "wd-ffi"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+default = []
+windows = ["wd-session/windows", "wd-doctor/windows", "wd-protocol/windows"]
+linux = ["wd-session/linux", "wd-doctor/linux", "wd-protocol/linux"]
+android = ["wd-session/android", "wd-doctor/android", "wd-protocol/android"]
+bridge = ["dep:flutter_rust_bridge"]
+
+[dependencies]
+wd-session.workspace = true
+wd-doctor.workspace = true
+wd-protocol.workspace = true
+flutter_rust_bridge = { version = "=2.11.1", optional = true }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }

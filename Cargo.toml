@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = ["core/wd-*", "server/wd-signaling"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+license-file = "LICENSE"
+
+[workspace.dependencies]
+wd-protocol = { path = "core/wd-protocol" }
+wd-crypto = { path = "core/wd-crypto" }
+wd-audit = { path = "core/wd-audit" }
+wd-net = { path = "core/wd-net" }
+wd-workspace = { path = "core/wd-workspace" }
+wd-capture = { path = "core/wd-capture" }
+wd-codec = { path = "core/wd-codec" }
+wd-input = { path = "core/wd-input" }
+wd-audio = { path = "core/wd-audio" }
+wd-session = { path = "core/wd-session" }
+wd-doctor = { path = "core/wd-doctor" }

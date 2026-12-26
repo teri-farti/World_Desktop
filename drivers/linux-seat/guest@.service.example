@@ -1,0 +1,18 @@
+[Unit]
+Description=World Desktop seat %i
+
+[Service]
+Slice=worlddesktop.slice
+User=wd-seat-%i
+RuntimeDirectory=wd-seat-%i
+RuntimeDirectoryMode=0700
+Environment=XDG_RUNTIME_DIR=/run/wd-seat-%i
+ExecStart=/usr/libexec/world-desktop/seat-broker
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=

@@ -15,6 +15,10 @@ Cross-platform, ultra-low-latency remote desktop, game/application streaming, **
 
 ---
 
+**Architecture scaffold.** The sections below describe the product roadmap. Native drivers, media streaming, cryptography and live connections are pending. The workspace currently provides contracts, configuration templates and diagnostic stubs.
+
+[Architecture](docs/ARCHITECTURE.md) · [Security model](docs/SECURITY_MODEL.md) · [Permissions](docs/PERMISSIONS_MATRIX.md)
+
 ## Features
 
 ### Isolated Virtual Desktops, Multi-Seat & Virtual Couch Co-op
@@ -108,32 +112,27 @@ world-desktop/
 * **Windows Host:** Virtual Display Driver (IddCx), Virtual Audio Driver, and a `GamepadBackend` driver (e.g., legacy ViGEmBus or compatible replacement)
 * **Linux Host:** PipeWire, VA-API, `gamescope` / headless Wayland compositor, `systemd`, and `/dev/uinput` permissions
 
-### Build Locally & Run Pre-Flight Check
+### Check the scaffold
+
+Run from the repository root with stable Rust and rustfmt installed.
 
 ```bash
-# Clone the repository
-git clone [https://github.com/teri-farti/world-desktop.git](https://github.com/teri-farti/world-desktop.git)
-cd world-desktop
+cargo check --workspace --locked
+cargo test --workspace --locked --features windows,linux,android
+cargo run -p wd-doctor
+```
 
-# Build Rust core & diagnostics CLI
-cargo build --workspace --release
+The doctor currently reports NotProbed and exits with code 2. Platform features expose contracts on any host. They do not cross-compile binaries. The optional bridge, service, sqlite and postgres features require a native C toolchain for the full check.
 
-# Run environment diagnostics before starting host
-./target/release/wd-doctor
-
-# Run Flutter app (Windows / Linux / Android)
+```bash
+cargo check --workspace --all-features --locked
 cd app
 flutter pub get
-flutter run -d windows   # or linux / android
+flutter analyze
+flutter test
 ```
 
-### Self-Hosted Zero-Knowledge Signaling Server
-
-```bash
-cd server
-cp .env.example .env
-docker compose up -d
-```
+The Flutter shell uses Dart interfaces until native runners and flutter_rust_bridge code generation are integrated. Use matching bridge packages and generator version 2.11.1. The server binary exits without binding a socket. See server/.env.example for the planned settings.
 
 ---
 

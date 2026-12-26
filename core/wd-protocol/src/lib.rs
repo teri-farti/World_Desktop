@@ -1,0 +1,220 @@
+//! V1 endpoint schema. Signaling sees only BlindEnvelope.
+use serde::{Deserialize, Serialize};
+
+pub const VERSION: u16 = 1;
+pub const MAX_CONTROL_BYTES: usize = 65536;
+pub fn wire_config() -> impl bincode::config::Config {
+    bincode::config::standard().with_limit::<MAX_CONTROL_BYTES>()
+}
+
+macro_rules! id {
+    ($name:ident,$size:literal) => {
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        pub struct $name(pub [u8; $size]);
+    };
+}
+id!(DeviceId, 32);
+id!(SessionId, 16);
+id!(WorkspaceId, 16);
+id!(InviteId, 32);
+id!(RouteToken, 32);
+id!(Fingerprint, 32);
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct BlindEnvelope {
+    pub destination: RouteToken,
+    pub ciphertext: Vec<u8>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub enum Tier {
+    OwnDevice,
+    CloseFriend,
+    Friend,
+    GuestById,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub enum Target {
+    Game(u64),
+    Physical(u64),
+    Window(u64),
+    Workspace(WorkspaceId),
+    VirtualDisplay(u64),
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Scope {
+    pub target: Target,
+    pub permissions: Permissions,
+}
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub struct Permissions {
+    pub keyboard: bool,
+    pub mouse: bool,
+    pub stylus: bool,
+    pub gyro: bool,
+    pub gamepad: bool,
+    pub pointer: bool,
+    pub annotate: bool,
+    pub request_control: bool,
+    pub clipboard_text: bool,
+    pub clipboard_images: bool,
+    pub files: bool,
+    pub drag_drop: bool,
+    pub audio: bool,
+    pub microphone: bool,
+    pub launch_app: bool,
+    pub transfer_window: bool,
+    pub wake: bool,
+    pub power: bool,
+    pub bypass_input_guard: bool,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct OneTimeInvite {
+    pub id: InviteId,
+    pub expires_unix_ms: u64,
+    pub scope: Scope,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub enum Spectator {
+    Pointer { x: f32, y: f32 },
+    Mark { x: f32, y: f32, ttl_ms: u32 },
+    RequestControl,
+    GrantControl(DeviceId),
+    RevokeControl,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub enum AbrReason {
+    Stable,
+    PacketLoss,
+    RttSpike,
+    Jitter,
+    EncoderOverload,
+    Recovery,
+    UserLimit,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Telemetry {
+    pub frame: u64,
+    pub capture_us: u32,
+    pub encode_us: u32,
+    pub rtt_us: u32,
+    pub jitter_us: u32,
+    pub decode_us: u32,
+    pub render_us: u32,
+    pub bitrate_kbps: u32,
+    pub reason: AbrReason,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub enum Codec {
+    H264,
+    Hevc,
+    Av1,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct VideoProfile {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u16,
+    pub codec: Codec,
+    pub max_kbps: u32,
+    pub adaptive: bool,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct AudioProfile {
+    pub opus_kbps: u16,
+    pub sample_rate_hz: u32,
+    pub channels: u8,
+    pub aec: bool,
+    pub rnnoise: bool,
+    pub ptt: bool,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub enum GyroTarget {
+    DualShock4,
+    RelativeMouse,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct GyroProfile {
+    pub target: GyroTarget,
+    pub sensitivity: f32,
+    pub smoothing: f32,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct StylusProfile {
+    pub pressure_gain: f32,
+    pub tilt: bool,
+    pub hover: bool,
+    pub palm_rejection: bool,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct InputProfile {
+    pub layout: String,
+    pub relative_mouse: bool,
+    pub gyro: Option<GyroProfile>,
+    pub stylus: Option<StylusProfile>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub enum TabletLink {
+    UsbAdbReverse,
+    Bluetooth,
+    Lan,
+    Internet,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub enum Signal {
+    Ice(Vec<u8>),
+    Quic(Vec<u8>),
+    Wake([u8; 6]),
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub enum Control {
+    Configure {
+        video: VideoProfile,
+        audio: AudioProfile,
+        input: InputProfile,
+    },
+    Observe(Spectator),
+    Stats(Telemetry),
+    Redeem(InviteId),
+    Disconnect,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Packet {
+    pub version: u16,
+    pub session: SessionId,
+    pub sequence: u64,
+    pub body: Control,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn oversized_control_is_rejected() {
+        let signal = Signal::Ice(vec![0; MAX_CONTROL_BYTES + 1]);
+        let encoded = bincode::serde::encode_to_vec(signal, bincode::config::standard()).unwrap();
+        let decoded = bincode::serde::decode_from_slice::<Signal, _>(&encoded, wire_config());
+        assert!(decoded.is_err());
+    }
+
+    #[test]
+    fn v1_round_trip() {
+        let data = bincode::serde::encode_to_vec(
+            Packet {
+                version: VERSION,
+                session: SessionId([1; 16]),
+                sequence: 42,
+                body: Control::Observe(Spectator::RequestControl),
+            },
+            wire_config(),
+        )
+        .unwrap();
+        let (packet, n): (Packet, usize) =
+            bincode::serde::decode_from_slice(&data, wire_config()).unwrap();
+        assert_eq!(n, data.len());
+        assert!(matches!(
+            packet.body,
+            Control::Observe(Spectator::RequestControl)
+        ));
+        assert_eq!(packet.sequence, 42);
+    }
+}

@@ -1,0 +1,2 @@
+# Dedicated input broker group only. Never add guest users to this group.
+SUBSYSTEM=="misc", KERNEL=="uinput", GROUP="wd-input", MODE="0660"

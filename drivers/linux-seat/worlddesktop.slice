@@ -1,0 +1,7 @@
+[Unit]
+Description=World Desktop guest resource pool
+
+[Slice]
+CPUWeight=50
+MemoryMax=4G
+TasksMax=512

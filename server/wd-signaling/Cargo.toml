@@ -1,0 +1,21 @@
+[package]
+name = "wd-signaling"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file.workspace = true
+
+[features]
+default = []
+windows = ["wd-protocol/windows"]
+linux = ["wd-protocol/linux"]
+android = ["wd-protocol/android"]
+service = ["dep:tokio", "dep:axum"]
+sqlite = ["service", "dep:sqlx", "sqlx/sqlite"]
+postgres = ["service", "dep:sqlx", "sqlx/postgres"]
+
+[dependencies]
+wd-protocol.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"], optional = true }
+axum = { version = "0.8", optional = true }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio"], optional = true }

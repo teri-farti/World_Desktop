@@ -1,0 +1,15 @@
+[package]
+name = "wd-net"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file.workspace = true
+
+[features]
+default = []
+windows = ["wd-protocol/windows"]
+linux = ["wd-protocol/linux"]
+android = ["wd-protocol/android"]
+
+[dependencies]
+wd-protocol.workspace = true
