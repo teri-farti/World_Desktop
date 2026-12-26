@@ -14,6 +14,8 @@ pub struct Native {
     backend: DisplayBackend,
     uid: Option<u32>,
     gid: Option<u32>,
+    output: std::sync::Mutex<Option<std::sync::Arc<super::sway::Output>>>,
+    transfer: WindowTransfer,
     child: Option<Child>,
     feed: Option<SeatFeed>,
     writer: Option<SyncSender<String>>,
@@ -36,22 +38,40 @@ impl Native {
             backend,
             uid: None,
             gid: None,
+            output: Default::default(),
+            transfer: Default::default(),
             child: None,
             feed: None,
             writer: None,
         })
     }
-    pub fn source(&self) -> io::Result<u64> {
-        let out = Command::new("pw-cli").args(["info", &self.name]).output()?;
-        if !out.status.success() {
-            return Err(io::ErrorKind::NotFound.into());
+    fn output(&self) -> io::Result<std::sync::Arc<super::sway::Output>> {
+        if self.uid.is_some() {
+            return Err(io::ErrorKind::PermissionDenied.into());
         }
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .find_map(|s| s.trim().strip_prefix("id:")?.trim().parse().ok())
-            .ok_or_else(|| io::ErrorKind::NotFound.into())
+        let mut slot = self.output.lock().map_err(|_| io::ErrorKind::BrokenPipe)?;
+        if let Some(output) = slot.as_ref() {
+            return Ok(output.clone());
+        }
+        let output = super::sway::Output::create(&self.p)?;
+        *slot = Some(output.clone());
+        Ok(output)
+    }
+    pub fn monitor(&self) -> io::Result<Monitor> {
+        Ok(self.output()?.monitor())
+    }
+    pub fn source(&self) -> io::Result<u64> {
+        Ok(self.output()?.id)
     }
     pub fn isolate(&mut self, sandbox: GuestSandbox) -> io::Result<()> {
+        if self
+            .output
+            .get_mut()
+            .map_err(|_| io::ErrorKind::BrokenPipe)?
+            .is_some()
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let GuestSandbox::LinuxNamespace { uid, slice } = sandbox else {
             return Err(io::ErrorKind::Unsupported.into());
         };
@@ -199,6 +219,10 @@ impl Native {
         init
     }
     pub fn stop(&mut self) -> io::Result<()> {
+        self.output
+            .get_mut()
+            .map_err(|_| io::ErrorKind::BrokenPipe)?
+            .take();
         self.writer = None;
         self.feed = None;
         if let Some(child) = self.child.as_mut() {
@@ -214,8 +238,9 @@ impl Native {
         self.child = None;
         Ok(())
     }
-    pub fn move_window(&mut self, _: u64) -> io::Result<()> {
-        Err(io::ErrorKind::PermissionDenied.into())
+    pub fn move_window(&mut self, from: u64) -> io::Result<()> {
+        let to = self.source()?;
+        self.transfer.send(from, to).map(|_| ())
     }
 }
 impl Drop for Native {

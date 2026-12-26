@@ -40,7 +40,11 @@ pub use windows::{GuestWindow, Native, WindowTransfer};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
+mod sway;
+#[cfg(target_os = "linux")]
 pub use linux::{GuestSink, Native};
+#[cfg(target_os = "linux")]
+pub use sway::{outputs, Monitor, WindowTransfer};
 
 #[cfg(any(windows, target_os = "linux"))]
 mod seats {
@@ -61,6 +65,14 @@ mod seats {
         io::ErrorKind::PermissionDenied.into()
     }
     impl Workspaces {
+        #[cfg(target_os = "linux")]
+        pub fn monitor(&self, display: u64) -> io::Result<Monitor> {
+            let d = self.displays.get(&display).ok_or_else(denied)?;
+            if d.seat.is_some() {
+                return Err(denied());
+            }
+            d.native.monitor()
+        }
         #[cfg(target_os = "linux")]
         pub fn channel(
             &self,

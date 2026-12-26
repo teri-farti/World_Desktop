@@ -95,8 +95,24 @@ impl GamepadBackend for Uinput {
 pub struct Digitizer(VirtualDevice);
 impl Digitizer {
     pub fn open() -> std::io::Result<Self> {
+        Self::named("WorldDesktop pen")
+    }
+    pub fn release(&mut self) -> Result<(), Error> {
+        self.0
+            .emit(
+                &[
+                    Key::BTN_TOUCH,
+                    Key::BTN_STYLUS,
+                    Key::BTN_TOOL_PEN,
+                    Key::BTN_TOOL_RUBBER,
+                ]
+                .map(|key| *KeyEvent::new(key, 0)),
+            )
+            .map_err(|_| Error::Disconnected)
+    }
+    pub fn named(name: &str) -> std::io::Result<Self> {
         Ok(Self(device(
-            "WorldDesktop pen",
+            name,
             &[
                 Key::BTN_TOOL_PEN,
                 Key::BTN_TOOL_RUBBER,

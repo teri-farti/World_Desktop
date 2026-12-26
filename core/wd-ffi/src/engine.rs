@@ -340,6 +340,7 @@ fn capture(
     let mut source = wd_capture::Desktop::default();
     #[cfg(target_os = "linux")]
     let mut source = wd_capture::Desktop::new(profile.clone()).map_err(error)?;
+    #[cfg(windows)]
     let target = match target {
         Target::VirtualDisplay(id) => Target::VirtualDisplay(display_source(id)?),
         other => other,
@@ -354,6 +355,13 @@ fn capture(
                 .map_err(error)?
                 .0,
         );
+    } else if let Target::VirtualDisplay(id) = target {
+        let output = seats::WS
+            .lock()
+            .map_err(error)?
+            .monitor(id)
+            .map_err(error)?;
+        source.attach_output(move || output.frame());
     } else {
         source.start(target).map_err(error)?;
     }
@@ -404,13 +412,22 @@ async fn serve(
             .map_err(error)
         })?;
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     if let Target::VirtualDisplay(display) = target {
         let enable = host(|h| {
             let s = h.current(id).map_err(error)?;
             Ok(s.tier == Tier::OwnDevice && s.scope.permissions.stylus)
         })?;
         if enable && seats::WS.lock().map_err(error)?.pen_enabled(display) {
+            #[cfg(target_os = "linux")]
+            let sink = seats::WS
+                .lock()
+                .map_err(error)?
+                .monitor(display)
+                .map_err(error)?
+                .pen(display)
+                .map_err(error)?;
+            #[cfg(windows)]
             let sink =
                 wd_input::TabletSink::new(display, display_source(display)?).map_err(error)?;
             host(|h| {
@@ -700,6 +717,7 @@ mod seats {
             .tablet(id, link, pen)
             .map_err(error)
     }
+    #[cfg(windows)]
     pub fn display_source(id: u64) -> ResultOf<u64> {
         WS.lock().map_err(error)?.source(id).map_err(error)
     }
@@ -745,7 +763,6 @@ mod seats {
         }
         Ok(())
     }
-    #[cfg(windows)]
     pub fn transfer(from: u64, to: u64, restore: bool) -> ResultOf<()> {
         static MOVE: LazyLock<Mutex<wd_workspace::WindowTransfer>> =
             LazyLock::new(Default::default);
@@ -760,16 +777,6 @@ mod seats {
         emit(json!({"window":hwnd,"restored":restore}));
         Ok(())
     }
-    #[cfg(target_os = "linux")]
-    pub fn transfer(from: u64, to: u64, restore: bool) -> ResultOf<()> {
-        if restore {
-            return Err("Isolated compositor".into());
-        }
-        WS.lock()
-            .map_err(error)?
-            .move_active_window(from, to)
-            .map_err(error)
-    }
 }
 #[cfg(any(windows, target_os = "linux"))]
 pub use seats::*;
@@ -779,19 +786,22 @@ pub fn list_sources() -> ResultOf<String> {
 }
 #[cfg(target_os = "linux")]
 pub fn list_sources() -> ResultOf<String> {
-    let out = std::process::Command::new("pw-dump")
+    let outputs = wd_workspace::outputs().unwrap_or_default();
+    let nodes = std::process::Command::new("pw-dump")
         .output()
-        .map_err(error)?;
-    if !out.status.success() {
-        return Err("PipeWire unavailable".into());
+        .ok()
+        .filter(|v| v.status.success())
+        .and_then(|v| serde_json::from_slice::<Vec<serde_json::Value>>(&v.stdout).ok());
+    if outputs.is_empty() && nodes.is_none() {
+        return Err("Neither PipeWire nor Sway is available".into());
     }
-    let nodes: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).map_err(error)?;
     let sources: Vec<_> = nodes
+        .unwrap_or_default()
         .into_iter()
         .filter(|v| v["info"]["props"]["media.class"] == "Video/Source")
         .map(|v| json!([v["id"], v["info"]["props"]["node.name"]]))
         .collect();
-    Ok(json!({"monitors":sources}).to_string())
+    Ok(json!({"monitors":sources,"outputs":outputs}).to_string())
 }
 // The generated ABI is shared by all clients. Host operations require a desktop OS.
 #[cfg(target_os = "android")]

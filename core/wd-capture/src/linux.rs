@@ -10,6 +10,7 @@ pub struct Desktop {
     child: Option<Child>,
     sequence: u64,
     feed: Option<SeatFeed>,
+    output: Option<Box<dyn Fn() -> io::Result<Pixels> + Send>>,
 }
 impl Desktop {
     pub fn new(profile: wd_protocol::VideoProfile) -> io::Result<Self> {
@@ -19,6 +20,7 @@ impl Desktop {
             child: None,
             sequence: 0,
             feed: None,
+            output: None,
         })
     }
 }
@@ -74,6 +76,17 @@ impl Capture for Desktop {
     }
     fn next_frame(&mut self) -> io::Result<Frame<Pixels>> {
         let p = &self.profile;
+        if let Some(output) = &self.output {
+            let start = Instant::now();
+            let surface = output()?;
+            self.sequence += 1;
+            return Ok(Frame {
+                sequence: self.sequence,
+                start,
+                ready: Instant::now(),
+                surface,
+            });
+        }
         if let Some(feed) = &self.feed {
             let frame = feed.next(self.sequence, Duration::from_secs(3))?;
             self.sequence = frame.sequence;
@@ -99,6 +112,7 @@ impl Capture for Desktop {
         })
     }
     fn stop(&mut self) {
+        self.output = None;
         self.feed = None;
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
@@ -200,6 +214,11 @@ impl SeatFeed {
     }
 }
 impl Desktop {
+    pub fn attach_output(&mut self, provider: impl Fn() -> io::Result<Pixels> + Send + 'static) {
+        self.stop();
+        self.sequence = 0;
+        self.output = Some(Box::new(provider));
+    }
     pub fn attach(&mut self, feed: SeatFeed) {
         self.stop();
         self.sequence = 0;
