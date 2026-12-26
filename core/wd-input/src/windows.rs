@@ -153,29 +153,10 @@ impl WindowSink {
 }
 impl SeatSink for WindowSink {
     fn focused(&self, target: &Target) -> bool {
-        use windows_sys::Win32::System::StationsAndDesktops::*;
-        if !matches!(target,Target::Window(w)|Target::Game(w) if *w==self.hwnd as u64)
-            || !self.valid()
-        {
-            return false;
-        }
-        unsafe {
-            let d = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);
-            if d.is_null() {
-                return false;
-            }
-            let mut name = [0u16; 64];
-            let mut len = 0;
-            let ok =
-                GetUserObjectInformationW(d, UOI_NAME, name.as_mut_ptr().cast(), 128, &mut len);
-            CloseDesktop(d);
-            ok != 0
-                && String::from_utf16_lossy(
-                    &name[..name.iter().position(|&n| n == 0).unwrap_or(64)],
-                )
-                .eq_ignore_ascii_case("Default")
-                && GetForegroundWindow() as usize == self.hwnd
-        }
+        matches!(target,Target::Window(w)|Target::Game(w) if *w==self.hwnd as u64)
+            && self.valid()
+            && desktop_available()
+            && unsafe { GetForegroundWindow() as usize == self.hwnd }
     }
     fn emit(&mut self, event: Input) -> Result<(), Error> {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
@@ -221,5 +202,116 @@ impl SeatSink for WindowSink {
             }
             _ => Err(Error::Unsupported),
         }
+    }
+}
+/// A pen is bound to the exact extended monitor selected by the local owner.
+/// Creating and destroying the native device on its worker avoids moving a
+/// synthetic pointer handle between the host watchdog and network threads.
+pub struct TabletSink {
+    display: u64,
+    monitor: usize,
+    worker: std::sync::mpsc::SyncSender<Option<Pen>>,
+    result: std::sync::mpsc::Receiver<Result<(), Error>>,
+}
+fn desktop_available() -> bool {
+    use windows_sys::Win32::System::StationsAndDesktops::*;
+    unsafe {
+        let d = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);
+        if d.is_null() {
+            return false;
+        }
+        let mut name = [0u16; 64];
+        let mut len = 0;
+        let ok = GetUserObjectInformationW(d, UOI_NAME, name.as_mut_ptr().cast(), 128, &mut len);
+        CloseDesktop(d);
+        ok != 0
+            && String::from_utf16_lossy(&name[..name.iter().position(|&n| n == 0).unwrap_or(64)])
+                .eq_ignore_ascii_case("Default")
+    }
+}
+fn monitor_rect(h: usize) -> Result<[i32; 4], Error> {
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
+    let mut m = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetMonitorInfoW(h as _, &mut m) } == 0 {
+        return Err(Error::Disconnected);
+    }
+    let r = m.rcMonitor;
+    Ok([r.left, r.top, r.right - r.left, r.bottom - r.top])
+}
+impl TabletSink {
+    pub fn new(display: u64, monitor: u64) -> Result<Self, Error> {
+        let monitor = monitor as usize;
+        monitor_rect(monitor)?;
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Option<Pen>>(1);
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut device = None;
+            while let Ok(event) = rx.recv() {
+                let status = if let Some(pen) = event {
+                    (|| {
+                        if !desktop_available() {
+                            return Err(Error::Denied);
+                        }
+                        let rect = monitor_rect(monitor)?;
+                        if device.is_none() {
+                            device = Some(Digitizer::open().map_err(|_| Error::Disconnected)?)
+                        }
+                        device.as_mut().unwrap().write(&pen, rect)
+                    })()
+                } else {
+                    device = None;
+                    Ok(())
+                };
+                if done.send(status).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            display,
+            monitor,
+            worker: tx,
+            result,
+        })
+    }
+}
+impl SeatSink for TabletSink {
+    fn focused(&self, t: &Target) -> bool {
+        *t == Target::VirtualDisplay(self.display)
+            && monitor_rect(self.monitor).is_ok()
+            && desktop_available()
+    }
+    fn emit(&mut self, e: Input) -> Result<(), Error> {
+        let p = match e {
+            Input::Stylus(p) => Some(p),
+            Input::Pen {
+                x,
+                y,
+                pressure,
+                tilt,
+                hover,
+            } => Some(Pen {
+                x,
+                y,
+                pressure,
+                tilt,
+                hover,
+                eraser: false,
+                barrel: false,
+            }),
+            Input::Mouse {
+                dx: 0,
+                dy: 0,
+                buttons: 0,
+            } => None,
+            _ => return Err(Error::Denied),
+        };
+        self.worker.send(p).map_err(|_| Error::Disconnected)?;
+        self.result
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .map_err(|_| Error::Disconnected)?
     }
 }

@@ -46,6 +46,7 @@ pub struct Scope {
     pub permissions: Permissions,
 }
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Permissions {
     pub keyboard: bool,
     pub mouse: bool,

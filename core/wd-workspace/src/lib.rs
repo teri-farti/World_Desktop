@@ -76,11 +76,11 @@ mod seats {
             Ok(())
         }
         pub fn source(&self, display: u64) -> io::Result<u64> {
-            self.displays
-                .get(&display)
-                .ok_or_else(denied)?
-                .native
-                .source()
+            let d = self.displays.get(&display).ok_or_else(denied)?;
+            if d.seat.is_some() {
+                return Err(denied());
+            }
+            d.native.source()
         }
     }
     impl WorkspaceManager for Workspaces {

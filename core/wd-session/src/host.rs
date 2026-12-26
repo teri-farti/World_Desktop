@@ -92,6 +92,8 @@ struct Live {
     text: Vec<u8>,
     image: Vec<u8>,
     last_usage: Option<Permissions>,
+    motion: wd_input::Motion,
+    gamepad: wd_input::GamepadState,
 }
 impl Live {
     fn expired(&self, now: Instant, ms: u64) -> bool {
@@ -278,6 +280,7 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
     }
     fn neutral(&mut self, id: SessionId) {
         if let Some(l) = self.links.get_mut(&id) {
+            l.gamepad = Default::default();
             if let Some(i) = l.injector.as_mut() {
                 i.reset()
             }
@@ -299,6 +302,9 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
         }
         let l = self.links.get_mut(&id).ok_or(Unauthorized)?;
         if on && l.session.scope.permissions.gamepad && l.session.slot.is_none() {
+            if matches!(l.session.scope.target, Target::Workspace(_)) {
+                return Err(Unauthorized);
+            }
             l.session.slot = Some(self.pads.auto(l.session.client).map_err(|_| Unavailable)?);
         }
         if !on && l.session.slot.take().is_some() {
@@ -343,7 +349,40 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
         }
         let p = &s.scope.permissions;
         let mut used = Permissions::default();
+        let event = match event {
+            Input::Calibrate(samples) if p.gyro && samples.len() <= 256 => {
+                return l.motion.calibrate(&samples).map_err(|_| Unauthorized)
+            }
+            Input::Sensors {
+                rates,
+                accel,
+                dt,
+                profile,
+            } if p.gyro => {
+                used.gyro = true;
+                l.motion
+                    .process(rates, accel, dt, &profile)
+                    .map_err(|_| Unauthorized)?
+            }
+            Input::Calibrate(_) | Input::Sensors { .. } => return Err(Unauthorized),
+            other => other,
+        };
         match event {
+            Input::Gyro {
+                axes,
+                target: wd_protocol::GyroTarget::DualShock4,
+            } if p.gyro
+                && p.gamepad
+                && s.slot.is_some()
+                && axes.iter().all(|v| v.abs() <= 200.) =>
+            {
+                l.gamepad.motion = axes;
+                self.pads
+                    .report(s.client, &l.gamepad)
+                    .map_err(|_| Unavailable)?;
+                used.gyro = true;
+                used.gamepad = true;
+            }
             Input::Pad(_, state)
                 if s.slot.is_some() && p.gamepad && (state.motion == [0.; 3] || p.gyro) =>
             {
@@ -351,7 +390,8 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
                     .report(s.client, &state)
                     .map_err(|_| Unavailable)?;
                 used.gamepad = true;
-                used.gyro = state.motion != [0.; 3]
+                used.gyro = state.motion != [0.; 3];
+                l.gamepad = state;
             }
             Input::Pad(..) => return Err(Unauthorized),
             other => {
@@ -528,6 +568,8 @@ impl<B: GamepadBackend, J: LocalJournal> SessionManager for Host<B, J> {
             text: Vec::new(),
             image: Vec::new(),
             last_usage: None,
+            motion: Default::default(),
+            gamepad: Default::default(),
         };
         if live.expired(Instant::now(), now_ms()) {
             return Err(Expired);

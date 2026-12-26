@@ -21,7 +21,15 @@ pub enum Message {
     Ping(u64),
     Pong(u64),
     Disconnect,
-    Clipboard { image: bool, data: Vec<u8> },
+    Clipboard {
+        image: bool,
+        data: Vec<u8>,
+    },
+    File {
+        name: String,
+        data: Vec<u8>,
+        drag: bool,
+    },
     Wake([u8; 6]),
     Resume(SessionId),
 }

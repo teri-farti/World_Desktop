@@ -155,3 +155,23 @@ impl Drop for Desktop {
         self.stop()
     }
 }
+pub fn windows() -> io::Result<Vec<(u64, String)>> {
+    Ok(Window::enumerate()
+        .map_err(err)?
+        .into_iter()
+        .filter(|w| w.is_valid())
+        .filter_map(|w| Some((w.as_raw_hwnd() as u64, w.title().ok()?)))
+        .collect())
+}
+pub fn monitors() -> io::Result<Vec<(u64, String)>> {
+    Ok(Monitor::enumerate()
+        .map_err(err)?
+        .into_iter()
+        .map(|m| {
+            (
+                m.as_raw_hmonitor() as u64,
+                m.device_name().unwrap_or_default(),
+            )
+        })
+        .collect())
+}

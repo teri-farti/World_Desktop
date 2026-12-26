@@ -25,7 +25,11 @@ pub trait GamepadBackend: Send {
     fn detach(&mut self, slot: Slot) -> Result<(), Error>;
 }
 #[cfg(windows)]
+mod ds4;
+#[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub use ds4::DualShock;
 #[cfg(windows)]
 pub use windows::*;
 #[cfg(target_os = "linux")]
@@ -62,6 +66,13 @@ pub enum Input {
         target: GyroTarget,
     },
     Pad(Slot, GamepadState),
+    Sensors {
+        rates: [f32; 3],
+        accel: [f32; 3],
+        dt: f32,
+        profile: wd_protocol::GyroProfile,
+    },
+    Calibrate(Vec<[f32; 3]>),
 }
 pub enum SystemAction {
     WinR,
@@ -278,6 +289,11 @@ impl Guard {
                 let ctrl = has(&[0x1d, 0x11d]);
                 let shift = has(&[0x2a, 0x36]);
                 let alt = has(&[0x38, 0x138]);
+                if !matches!(tier, Tier::OwnDevice)
+                    && (ctrl && has(&[0x2e, 0x2d, 0x2f, 0x152]) || shift && has(&[0x152, 0x153]))
+                {
+                    return Err(Error::Denied);
+                }
                 if blocked(tier, p, SystemAction::WinR)
                     && (has(&[0x15b, 0x15c])
                         || ctrl && shift && has(&[1])
