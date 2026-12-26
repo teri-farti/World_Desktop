@@ -6,16 +6,24 @@ publish.workspace = true
 license-file.workspace = true
 
 [features]
-default = []
+default = ["service"]
 windows = ["wd-protocol/windows"]
 linux = ["wd-protocol/linux"]
 android = ["wd-protocol/android"]
-service = ["dep:tokio", "dep:axum"]
+service = []
 sqlite = ["service", "dep:sqlx", "sqlx/sqlite"]
 postgres = ["service", "dep:sqlx", "sqlx/postgres"]
 
 [dependencies]
 wd-protocol.workspace = true
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"], optional = true }
-axum = { version = "0.8", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+axum = { version = "0.8" }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio"], optional = true }
+rand.workspace = true
+hex.workspace = true
+hmac = "0.12"
+sha1 = "0.10"
+base64 = "0.22"
+serde.workspace = true
+[dev-dependencies]
+tower = { version="0.5",features=["util"] }

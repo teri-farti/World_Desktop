@@ -13,3 +13,16 @@ android = ["wd-protocol/android"]
 
 [dependencies]
 wd-protocol.workspace = true
+rand.workspace = true
+hex.workspace = true
+sha2.workspace = true
+zeroize.workspace = true
+ed25519-dalek = { version="2", features=["rand_core","zeroize"] }
+snow = "0.10"
+hkdf = "0.12"
+chacha20poly1305 = "0.10"
+argon2 = "0.5"
+[target.'cfg(windows)'.dependencies]
+keyring = { version="3", features=["windows-native"] }
+[target.'cfg(target_os="linux")'.dependencies]
+secret-service = { version="5", features=["rt-async-io-crypto-rust"] }
