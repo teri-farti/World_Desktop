@@ -1,3 +1,9 @@
 rust_input: crate::api
 rust_root: ../core/wd-ffi/
 dart_output: lib/core/ffi/generated
+web: false
+auto_upgrade_dependency: false
+deps_check: false
+dart_fix: false
+rust_features:
+  - bridge

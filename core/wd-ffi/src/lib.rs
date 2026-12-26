@@ -1,4 +1,7 @@
 pub mod api;
+mod engine;
+#[cfg(feature = "bridge")]
+mod frb_generated;
 /// Plugin owns native textures. Dart receives only Flutter texture identifiers.
 pub trait TextureRegistry {
     type Surface;
@@ -13,4 +16,8 @@ pub trait TextureRegistry {
 pub trait HostApi {
     type Sessions: wd_session::SessionManager;
     fn sessions(&mut self) -> &mut Self::Sessions;
+}
+/// The native texture plugin registers a presenter before requesting frames.
+pub fn install_renderer(renderer: engine::Render) -> bool {
+    engine::RENDER.set(renderer).is_ok()
 }
