@@ -6,12 +6,15 @@ use jni::{
 use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex, OnceLock},
-    time::Instant,
 };
 use wd_protocol::{SessionId, Telemetry};
 static VM: OnceLock<JavaVM> = OnceLock::new();
-static SURFACES: LazyLock<Mutex<HashMap<SessionId, (GlobalRef, i64)>>> =
-    LazyLock::new(Default::default);
+struct Surface {
+    decoder: GlobalRef,
+    texture: i64,
+    pending: std::collections::VecDeque<Telemetry>,
+}
+static SURFACES: LazyLock<Mutex<HashMap<SessionId, Surface>>> = LazyLock::new(Default::default);
 #[no_mangle]
 pub extern "system" fn Java_world_desktop_SurfaceDecoder_bind(
     mut env: JNIEnv,
@@ -32,7 +35,7 @@ pub extern "system" fn Java_world_desktop_SurfaceDecoder_bind(
     if texture < 0 {
         if surfaces
             .get(&SessionId(id))
-            .is_some_and(|(o, _)| env.is_same_object(&obj, o).unwrap_or(false))
+            .is_some_and(|s| env.is_same_object(&obj, &s.decoder).unwrap_or(false))
         {
             surfaces.remove(&SessionId(id));
         }
@@ -43,22 +46,33 @@ pub extern "system" fn Java_world_desktop_SurfaceDecoder_bind(
     };
     VM.get_or_init(|| vm);
     RENDER.get_or_init(|| present);
-    surfaces.insert(SessionId(id), (global, texture));
+    surfaces.insert(
+        SessionId(id),
+        Surface {
+            decoder: global,
+            texture,
+            pending: Default::default(),
+        },
+    );
     1
 }
 fn present(id: SessionId, unit: wd_codec::AccessUnit, stats: &mut Telemetry) -> ResultOf<i64> {
-    let (decoder, texture) = SURFACES
-        .lock()
-        .map_err(error)?
-        .get(&id)
-        .cloned()
-        .ok_or("No output Surface")?;
+    stats.decode_us = 0;
+    stats.render_us = 0;
+    let (decoder, texture) = {
+        let mut surfaces = SURFACES.lock().map_err(error)?;
+        let surface = surfaces.get_mut(&id).ok_or("No output Surface")?;
+        if surface.pending.len() >= 64 {
+            surface.pending.pop_front();
+        }
+        surface.pending.push_back(stats.clone());
+        (surface.decoder.clone(), surface.texture)
+    };
     let mut env = VM
         .get()
         .ok_or("No Java VM")?
         .attach_current_thread()
         .map_err(error)?;
-    let start = Instant::now();
     let result = env.with_local_frame(8, |e| -> jni::errors::Result<bool> {
         let buf = e.byte_array_from_slice(&unit.data)?;
         e.call_method(
@@ -76,11 +90,56 @@ fn present(id: SessionId, unit: wd_codec::AccessUnit, stats: &mut Telemetry) -> 
     if result.is_err() {
         let _ = env.exception_clear();
     }
-    stats.decode_us = wd_session::micros(start.elapsed());
     if !result.map_err(error)? {
         return Err("Decoder backpressure".into());
     }
     Ok(texture)
+}
+#[no_mangle]
+pub extern "system" fn Java_world_desktop_SurfaceDecoder_rendered(
+    mut env: JNIEnv,
+    obj: JObject,
+    session: JString,
+    sequence: i64,
+    decode_us: i64,
+    render_us: i64,
+) {
+    let Ok(s) = env.get_string(&session) else {
+        return;
+    };
+    let Ok(raw) = crate::engine::bytes(&s.to_string_lossy()) else {
+        return;
+    };
+    drop(s);
+    let id = SessionId(raw);
+    let (Ok(decode), Ok(render)) = (u32::try_from(decode_us), u32::try_from(render_us)) else {
+        return;
+    };
+    let mut stats = {
+        let Ok(mut surfaces) = SURFACES.lock() else {
+            return;
+        };
+        let Some(surface) = surfaces.get_mut(&id) else {
+            return;
+        };
+        if !env.is_same_object(&obj, &surface.decoder).unwrap_or(false) {
+            return;
+        }
+        let Some(i) = surface
+            .pending
+            .iter()
+            .position(|s| s.frame == sequence as u64)
+        else {
+            return;
+        };
+        let Some(stats) = surface.pending.remove(i) else {
+            return;
+        };
+        stats
+    };
+    stats.decode_us = decode;
+    stats.render_us = render;
+    crate::engine::emit_presented(id, &stats)
 }
 #[no_mangle]
 pub extern "system" fn Java_world_desktop_SessionService_stopConnections(_: JNIEnv, _: JObject) {

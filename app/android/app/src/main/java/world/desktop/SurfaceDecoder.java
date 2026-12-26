@@ -2,67 +2,146 @@ package world.desktop;
 
 import android.media.MediaCodec;
 import android.media.MediaFormat;
+import android.os.Handler;
+import android.os.HandlerThread;
 import android.view.Surface;
-import java.nio.ByteBuffer;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.LinkedHashMap;
 
 public final class SurfaceDecoder implements AutoCloseable {
     static { System.loadLibrary("wd_ffi"); }
     private final MediaCodec decoder;
-    private native boolean bind(String session, long texture);
+    private final HandlerThread outputThread = new HandlerThread("wd-video-output");
+    private final Handler output;
+    private final MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+    private final Runnable requestIdr;
+    private final Runnable poll = this::drain;
     private String session;
+    private boolean closed;
+    private long drainUntil;
+    private long lastPts;
+    private native boolean bind(String session, long texture);
+    private native void rendered(String session, long sequence, long decodeUs, long renderUs);
+
+    private static final class Sample {
+        final long sequence;
+        final long queued;
+        long ready;
+
+        Sample(long frame, long now) {
+            sequence = frame;
+            queued = now;
+        }
+    }
+
+    private final LinkedHashMap<Long, Sample> samples = new LinkedHashMap<>();
+
     public synchronized void attach(String id, long texture) {
-        if (session != null || texture < 0 || !bind(id,texture))
+        if (closed || session != null || texture < 0 || !bind(id, texture))
             throw new IllegalStateException("Could not register Surface");
         session = id;
     }
-    private final MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-    private final Runnable requestIdr;
-    public SurfaceDecoder(String mime,int w,int h,Surface surface,Runnable onResume) throws IOException {
+
+    public SurfaceDecoder(String mime, int w, int h, Surface surface, Runnable onResume)
+            throws IOException {
         requestIdr = onResume;
-        MediaFormat format = MediaFormat.createVideoFormat(mime,w,h);
-        format.setInteger(MediaFormat.KEY_LOW_LATENCY,1);
-        format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,16*1024*1024);
+        MediaFormat format = MediaFormat.createVideoFormat(mime, w, h);
+        format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
+        format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16 * 1024 * 1024);
         decoder = MediaCodec.createDecoderByType(mime);
+        outputThread.start();
+        output = new Handler(outputThread.getLooper());
         try {
-            decoder.configure(format,surface,null,0);
+            decoder.configure(format, surface, null, 0);
+            decoder.setOnFrameRenderedListener(this::onRendered, output);
             decoder.start();
-        } catch (RuntimeException e) { decoder.release(); throw e; }
+        } catch (RuntimeException e) {
+            outputThread.quitSafely();
+            decoder.release();
+            throw e;
+        }
     }
-    public synchronized boolean push(byte[] unit,long ptsUs,boolean keyframe) {
-        drain();
+
+    private synchronized void onRendered(MediaCodec codec, long pts, long nanoTime) {
+        Sample sample = samples.remove(pts);
+        if (closed || session == null || sample == null || sample.ready == 0
+                || nanoTime < sample.ready) return;
+        rendered(session, sample.sequence, (sample.ready - sample.queued) / 1000,
+                 (nanoTime - sample.ready) / 1000);
+    }
+
+    public synchronized boolean push(byte[] unit, long frame, boolean keyframe) {
+        if (closed || session == null) return false;
         int slot = decoder.dequeueInputBuffer(2000);
         if (slot < 0) return false;
         ByteBuffer b = decoder.getInputBuffer(slot);
-        if (b == null || b.capacity()<unit.length) {
-            decoder.queueInputBuffer(slot,0,0,ptsUs,0);
+        long pts = Math.max(lastPts + 1, System.nanoTime() / 1000);
+        lastPts = pts;
+        if (b == null || b.capacity() < unit.length) {
+            decoder.queueInputBuffer(slot, 0, 0, pts, 0);
             requestIdr.run();
             return false;
         }
         b.clear();
         b.put(unit);
-        decoder.queueInputBuffer(slot,0,unit.length,ptsUs,keyframe ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0);
-        drain();
+        long queued = System.nanoTime();
+        decoder.queueInputBuffer(slot, 0, unit.length, pts,
+                keyframe ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0);
+        if (samples.size() >= 64) samples.remove(samples.keySet().iterator().next());
+        samples.put(pts, new Sample(frame, queued));
+        drainUntil = queued + 250_000_000L;
+        output.removeCallbacks(poll);
+        output.post(poll);
         return true;
     }
+
     public synchronized void drain() {
+        if (closed) return;
         int latest = -1;
+        long pts = 0;
         for (;;) {
-            int index = decoder.dequeueOutputBuffer(info,0);
+            int index = decoder.dequeueOutputBuffer(info, 0);
             if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) continue;
             if (index < 0) break;
-            if (latest >= 0) decoder.releaseOutputBuffer(latest,false);
+            if (latest >= 0) {
+                decoder.releaseOutputBuffer(latest, false);
+                samples.remove(pts);
+            }
             latest = index;
+            pts = info.presentationTimeUs;
         }
-        if (latest >= 0) decoder.releaseOutputBuffer(latest,true);
+        if (latest >= 0) {
+            Sample sample = samples.get(pts);
+            if (sample != null) sample.ready = System.nanoTime();
+            decoder.releaseOutputBuffer(latest, true);
+        }
+        if (System.nanoTime() < drainUntil) {
+            for (Sample sample : samples.values()) {
+                if (sample.ready == 0) {
+                    output.postDelayed(poll, 2);
+                    break;
+                }
+            }
+        }
     }
+
     public synchronized void resume(Surface surface) {
+        if (closed) return;
+        output.removeCallbacks(poll);
+        samples.clear();
         decoder.setOutputSurface(surface);
         decoder.flush();
         requestIdr.run();
     }
+
     @Override public synchronized void close() {
-        if (session != null) bind(session,-1);
+        if (closed) return;
+        closed = true;
+        if (session != null) bind(session, -1);
+        output.removeCallbacksAndMessages(null);
+        outputThread.quitSafely();
+        samples.clear();
         try { decoder.stop(); } finally { decoder.release(); }
     }
 }

@@ -16,5 +16,13 @@ void main() {
       throwsA(isA<String>()),
     );
     await expectLater(api.indicators(), throwsA(isA<String>()));
+    await expectLater(
+      api.takeFrame(sessionId: '00' * 16, frame: BigInt.one),
+      throwsA('Disconnected'),
+    );
+    await expectLater(
+      api.framePresented(sessionId: '00' * 16, frame: BigInt.one),
+      throwsA('Disconnected'),
+    );
   }, skip: library == null);
 }

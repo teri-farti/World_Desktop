@@ -870,10 +870,13 @@ pub fn presented(id: SessionId, n: u64) -> ResultOf<()> {
         .ok_or("Frame unavailable")?;
     let mut stats = f.stats;
     stats.render_us = wd_session::micros(f.ready.elapsed());
-    emit(
-        json!({"session":hex::encode(id.0),"presented":n,"telemetry":stats,"ms":stats.milliseconds(),"latency":latency(&stats)}),
-    );
+    emit_presented(id, &stats);
     Ok(())
+}
+pub fn emit_presented(id: SessionId, stats: &Telemetry) {
+    emit(
+        json!({"session":hex::encode(id.0),"presented":stats.frame,"telemetry":stats,"ms":stats.milliseconds(),"latency":latency(stats)}),
+    )
 }
 fn latency(stats: &Telemetry) -> serde_json::Value {
     let [capture, encode, rtt, jitter, decode, render] = stats.milliseconds();
