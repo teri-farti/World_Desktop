@@ -272,9 +272,54 @@ impl Container {
             Ok(c)
         }
     }
+    fn environment(&self) -> io::Result<(Vec<u16>, Vec<u16>)> {
+        use windows_sys::Win32::System::{
+            Com::CoTaskMemFree, SystemInformation::GetWindowsDirectoryW,
+        };
+        let mut path = [0u16; 32768];
+        let count = unsafe { GetWindowsDirectoryW(path.as_mut_ptr(), path.len() as u32) } as usize;
+        if count == 0 || count >= path.len() {
+            return Err(denied());
+        }
+        let win = String::from_utf16(&path[..count]).map_err(|_| denied())?;
+        let sid = wide(&sid_text(self.sid as _)?);
+        let mut raw = null_mut();
+        let home = unsafe {
+            let hr = GetAppContainerFolderPath(sid.as_ptr(), &mut raw);
+            if hr < 0 {
+                return Err(io::Error::from_raw_os_error(hr));
+            }
+            if raw.is_null() {
+                return Err(denied());
+            }
+            let mut n = 0;
+            while *raw.add(n) != 0 {
+                n += 1;
+            }
+            let name = String::from_utf16(std::slice::from_raw_parts(raw, n));
+            CoTaskMemFree(raw.cast());
+            name.map_err(|_| denied())?
+        };
+        let mut env = Vec::new();
+        for entry in [
+            format!("APPDATA={home}"),
+            format!("LOCALAPPDATA={home}"),
+            format!(r"PATH={win}\System32;{win}"),
+            format!("SystemRoot={win}"),
+            format!("TEMP={home}"),
+            format!("TMP={home}"),
+            format!("USERPROFILE={home}"),
+            format!("windir={win}"),
+        ] {
+            env.extend(wide(&entry));
+        }
+        env.push(0);
+        Ok((env, wide(&home)))
+    }
     fn launch(&self, path: &Path) -> io::Result<()> {
         let exe: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
         let mut desktop = self.name.clone();
+        let (env, cwd) = self.environment()?;
         let mut size = 0;
         let caps = SECURITY_CAPABILITIES {
             AppContainerSid: self.sid as _,
@@ -293,8 +338,6 @@ impl Container {
             info.StartupInfo.lpDesktop = desktop.as_mut_ptr();
             info.lpAttributeList = list;
             let mut process = PROCESS_INFORMATION::default();
-            let env = [0u16; 2];
-            let cwd = wide("C:\\Windows\\System32");
             let result = check(UpdateProcThreadAttribute(
                 list,
                 0,
@@ -335,13 +378,36 @@ impl Drop for Container {
     fn drop(&mut self) {
         unsafe {
             if self.job != 0 {
+                // A kill-on-close job may still own files when profile deletion
+                // starts. Wait for this job only, with a bounded timeout.
+                TerminateJobObject(self.job as _, 1);
+                for _ in 0..100 {
+                    let mut state = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+                    if QueryInformationJobObject(
+                        self.job as _,
+                        JobObjectBasicAccountingInformation,
+                        &mut state as *mut _ as _,
+                        size_of_val(&state) as u32,
+                        null_mut(),
+                    ) == 0
+                        || state.ActiveProcesses == 0
+                    {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
                 CloseHandle(self.job as _);
             }
             if self.desktop != 0 {
                 CloseDesktop(self.desktop as _);
             }
             FreeSid(self.sid as _);
-            DeleteAppContainerProfile(self.name.as_ptr());
+            for _ in 0..10 {
+                if DeleteAppContainerProfile(self.name.as_ptr()) >= 0 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
         }
     }
 }
@@ -496,11 +562,36 @@ impl GuestWindow {
     pub fn title(&self) -> io::Result<String> {
         self.sink()?.window.title().map_err(|_| denied())
     }
-    pub fn frame(&self) -> io::Result<wd_capture::Pixels> {
-        let _lease = self.verify()?;
-        let pixels = render_client(self.hwnd as _)?;
-        self.verify()?;
-        Ok(pixels)
+    /// PrintWindow can block on guest code. The connection must still expire
+    /// and the host must remain able to destroy the job in that case.
+    pub fn renderer(self) -> io::Result<impl Fn() -> io::Result<wd_capture::Pixels> + Send> {
+        use std::{
+            sync::mpsc::{sync_channel, SyncSender},
+            time::Duration,
+        };
+        type Reply = SyncSender<io::Result<wd_capture::Pixels>>;
+        let (tx, rx) = sync_channel::<Reply>(1);
+        std::thread::Builder::new()
+            .name("private-window".into())
+            .spawn(move || {
+                for reply in rx {
+                    let result = (|| {
+                        self.verify()?;
+                        let pixels = render_client(self.hwnd as _)?;
+                        self.verify()?;
+                        Ok(pixels)
+                    })();
+                    if reply.send(result).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(move || {
+            let (send, recv) = sync_channel(1);
+            tx.try_send(send).map_err(|_| io::ErrorKind::BrokenPipe)?;
+            recv.recv_timeout(Duration::from_secs(2))
+                .map_err(|_| io::ErrorKind::TimedOut)?
+        })
     }
 }
 pub struct GuestSink {
@@ -572,6 +663,14 @@ fn render_client(hwnd: HWND) -> io::Result<wd_capture::Pixels> {
                 return Err(io::ErrorKind::TimedOut.into());
             }
             check(GdiFlush())?;
+            if std::slice::from_raw_parts(bits.cast::<u8>(), size)
+                .iter()
+                .all(|b| *b == 0)
+            {
+                use windows_sys::Win32::Storage::Xps::{PrintWindow, PW_CLIENTONLY};
+                check(PrintWindow(hwnd, dc, PW_CLIENTONLY | PW_RENDERFULLCONTENT))?;
+                check(GdiFlush())?;
+            }
             let bgra = std::slice::from_raw_parts(bits.cast::<u8>(), size).to_vec();
             Ok(wd_capture::Pixels {
                 width: w as _,
@@ -635,4 +734,59 @@ fn private_desktop_renders_only_its_test_window() {
                 .iter()
                 .any(|p| p[..3] == [255, 255, 255])
     );
+}
+/// Opt in on a desktop Windows runner with profile creation available.
+/// This uses a transient no-capability profile and a Windows system dialog.
+/// Job and profile cleanup run on success and on a failed assertion alike.
+#[test]
+#[ignore = "requires an interactive Windows logon and creates a temporary AppContainer profile"]
+fn isolated_process_window() -> io::Result<()> {
+    let label = format!("wd-test-{:016x}", rand::random::<u64>());
+    let container = Arc::new(
+        Container::new(&label).map_err(|e| io::Error::other(format!("create profile: {e}")))?,
+    );
+    let executable = std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or_else(denied)?)
+        .join("System32")
+        .join("winver.exe");
+    container
+        .launch(&executable)
+        .map_err(|e| io::Error::other(format!("isolated launch: {e}")))?;
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    let (hwnd, pid) = loop {
+        if let Some(window) = container.find_window(None) {
+            break window;
+        }
+        if std::time::Instant::now() >= end {
+            return Err(io::Error::other("no verified private window"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    assert!(container.owns(pid));
+    assert!(!container.owns(std::process::id()));
+    let seat = WorkspaceId([4; 16]);
+    let binding = GuestWindow {
+        owner: Arc::downgrade(&container),
+        seat,
+        hwnd,
+        pid,
+    };
+    let sink = binding.sink()?;
+    assert!(sink.focused(&Target::Workspace(seat)));
+    assert!(!sink.focused(&Target::Window(hwnd as _)));
+    assert!(!sink.focused(&Target::Workspace(WorkspaceId([3; 16]))));
+    let render = binding.renderer()?;
+    loop {
+        let frame = render()?;
+        assert!(frame.valid());
+        if frame.bgra.iter().any(|b| *b != 0) {
+            break;
+        }
+        if std::time::Instant::now() >= end {
+            return Err(io::Error::other("no visible pixels in private window"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(80));
+    }
+    drop(container);
+    assert!(render().is_err());
+    Ok(())
 }

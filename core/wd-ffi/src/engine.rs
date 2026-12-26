@@ -379,7 +379,7 @@ fn capture(
     }
     #[cfg(windows)]
     if let Some(window) = guest {
-        source.attach(move || window.frame())
+        source.attach(window.renderer().map_err(error)?)
     } else {
         source.start(target).map_err(error)?;
     }

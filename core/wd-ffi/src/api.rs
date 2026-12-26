@@ -71,9 +71,17 @@ pub fn remember_peer(device_id: String, account: String, tier: String) -> Result
 }
 pub fn accounts() -> Result<String, String> {
     let entries = TRUST.lock().map_err(error)?.contacts().map_err(error)?;
-    let records:Vec<_>=entries.iter().map(|c|json!({
-        "account":c.account,"device_id":hex::encode(c.device.0),"fingerprint":hex::encode(c.fingerprint.0),"tier":c.tier
-    })).collect();
+    let records: Vec<_> = entries
+        .iter()
+        .map(|c| {
+            json!({
+                "account": c.account,
+                "device_id": hex::encode(c.device.0),
+                "fingerprint": hex::encode(c.fingerprint.0),
+                "tier": c.tier
+            })
+        })
+        .collect();
     Ok(json!(records).to_string())
 }
 /// Apply the saved device group to a freshly selected target.
