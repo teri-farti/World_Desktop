@@ -1,16 +1,20 @@
+//! Endpoint secrets never enter the signaling service.
 use std::time::Duration;
 use wd_protocol::{BlindEnvelope, DeviceId, Fingerprint, RouteToken, Signal};
+mod noise;
+mod pin;
+mod vault;
+pub use noise::*;
+pub use pin::*;
+pub use vault::*;
 
-pub enum Store {
-    WindowsCredentialManager,
-    LinuxSecretService,
-    AndroidKeystore,
-}
+#[derive(Debug, PartialEq, Eq)]
 pub enum PinStatus {
     FirstContact,
     Match,
     Changed { previous: Fingerprint },
 }
+#[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     Unavailable,
     Untrusted,
@@ -28,18 +32,6 @@ pub trait KeyStore {
         new: Fingerprint,
     ) -> Result<(), Error>;
 }
-pub struct SignedHello {
-    pub device: DeviceId,
-    pub ed25519: [u8; 32],
-    pub ephemeral_x25519: [u8; 32],
-    pub signature: [u8; 64],
-}
-/// Consume the ephemeral secret once. Authenticate the full transcript and pinned identity.
-pub trait Handshake: Sized {
-    type Keys: SessionCipher;
-    fn hello(&self) -> SignedHello;
-    fn finish(self, peer: SignedHello, trust: &dyn KeyStore) -> Result<Self::Keys, Error>;
-}
 pub trait SessionCipher {
     fn seal(&mut self, sequence: u64, plaintext: &[u8]) -> Result<Vec<u8>, Error>;
     fn open(&mut self, sequence: u64, ciphertext: &[u8]) -> Result<Vec<u8>, Error>;
@@ -48,8 +40,76 @@ pub trait SignalingCipher {
     fn wrap(&mut self, to: RouteToken, signal: Signal) -> Result<BlindEnvelope, Error>;
     fn unwrap(&mut self, envelope: BlindEnvelope) -> Result<Signal, Error>;
 }
-/// Host must enforce exponential backoff per source and globally.
 pub trait PinLimiter {
     fn admit(&mut self, source: std::net::IpAddr) -> Result<(), Error>;
     fn failed(&mut self, source: std::net::IpAddr) -> Duration;
+}
+pub fn random<const N: usize>() -> [u8; N] {
+    use rand::RngCore;
+    let mut bytes = [0; N];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    bytes
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[derive(Default)]
+    struct Memory(std::collections::HashMap<String, Vec<u8>>);
+    impl Vault for Memory {
+        fn load(&self, k: &str) -> Result<Option<Secret>, Error> {
+            Ok(self.0.get(k).cloned().map(Secret::new))
+        }
+        fn save(&mut self, k: &str, v: &[u8]) -> Result<(), Error> {
+            self.0.insert(k.into(), v.into());
+            Ok(())
+        }
+    }
+    fn pair(a: &Identity, b: &Identity) -> (Verified, Verified) {
+        let mut x = Exchange::new(a.id, b.id, true).unwrap();
+        let mut y = Exchange::new(b.id, a.id, false).unwrap();
+        y.read(&x.write().unwrap()).unwrap();
+        x.read(&y.write().unwrap()).unwrap();
+        let (x, p) = x.prove(a).unwrap();
+        let (y, q) = y.prove(b).unwrap();
+        (x.verify(&q).unwrap(), y.verify(&p).unwrap())
+    }
+    #[test]
+    fn tofu_blocks_unknown_changed_and_stale_approval() {
+        let mut t = Trust(Memory::default());
+        let a = t.identity().unwrap();
+        let mut b = Identity::generate();
+        assert_eq!(a.id, t.identity().unwrap().id);
+        assert!(matches!(pair(&a, &b).0.finish(&t), Err(Error::Untrusted)));
+        t.approve(b.id, None, b.public()).unwrap();
+        let old = fingerprint(&b.public());
+        b.key = Identity::generate().key;
+        assert!(matches!(pair(&a, &b).0.finish(&t), Err(Error::Untrusted)));
+        assert!(t.approve(b.id, None, b.public()).is_err());
+        t.approve(b.id, Some(old), b.public()).unwrap();
+        assert!(pair(&a, &b).0.finish(&t).is_ok());
+    }
+    #[test]
+    fn opaque_bound_replay_protected_envelopes() {
+        let mut t = Trust(Memory::default());
+        let a = Identity::generate();
+        let b = Identity::generate();
+        for d in [&a, &b] {
+            t.approve(d.id, None, d.public()).unwrap()
+        }
+        let (x, y) = pair(&a, &b);
+        let mut x = x.finish(&t).unwrap();
+        let mut y = y.finish(&t).unwrap();
+        let s = Signal::Ice(b"secret endpoint".to_vec());
+        let e = x.wrap(RouteToken(random()), s.clone()).unwrap();
+        assert!(!e.ciphertext.windows(6).any(|w| w == b"secret"));
+        let mut bad = e.clone();
+        bad.destination.0[0] ^= 1;
+        assert!(y.unwrap(bad).is_err());
+        assert_eq!(y.unwrap(e.clone()).unwrap(), s);
+        assert_eq!(y.unwrap(e.clone()), Err(Error::Replay));
+        assert!(pair(&a, &b).1.finish(&t).unwrap().unwrap(e).is_err());
+        let data = x.control.send(b"hi").unwrap();
+        assert!(y.media.receive(&data).is_err());
+        assert_eq!(y.control.receive(&data).unwrap(), b"hi");
+    }
 }

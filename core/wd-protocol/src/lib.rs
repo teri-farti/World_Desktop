@@ -9,7 +9,7 @@ pub fn wire_config() -> impl bincode::config::Config {
 
 macro_rules! id {
     ($name:ident,$size:literal) => {
-        #[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
         pub struct $name(pub [u8; $size]);
     };
 }
@@ -20,19 +20,19 @@ id!(InviteId, 32);
 id!(RouteToken, 32);
 id!(Fingerprint, 32);
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BlindEnvelope {
     pub destination: RouteToken,
     pub ciphertext: Vec<u8>,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Tier {
     OwnDevice,
     CloseFriend,
     Friend,
     GuestById,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Target {
     Game(u64),
     Physical(u64),
@@ -40,12 +40,12 @@ pub enum Target {
     Workspace(WorkspaceId),
     VirtualDisplay(u64),
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Scope {
     pub target: Target,
     pub permissions: Permissions,
 }
-#[derive(Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Permissions {
     pub keyboard: bool,
     pub mouse: bool,
@@ -67,13 +67,13 @@ pub struct Permissions {
     pub power: bool,
     pub bypass_input_guard: bool,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OneTimeInvite {
     pub id: InviteId,
     pub expires_unix_ms: u64,
     pub scope: Scope,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Spectator {
     Pointer { x: f32, y: f32 },
     Mark { x: f32, y: f32, ttl_ms: u32 },
@@ -81,7 +81,7 @@ pub enum Spectator {
     GrantControl(DeviceId),
     RevokeControl,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum AbrReason {
     Stable,
     PacketLoss,
@@ -91,7 +91,7 @@ pub enum AbrReason {
     Recovery,
     UserLimit,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Telemetry {
     pub frame: u64,
     pub capture_us: u32,
@@ -103,13 +103,13 @@ pub struct Telemetry {
     pub bitrate_kbps: u32,
     pub reason: AbrReason,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Codec {
     H264,
     Hevc,
     Av1,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VideoProfile {
     pub width: u32,
     pub height: u32,
@@ -118,7 +118,7 @@ pub struct VideoProfile {
     pub max_kbps: u32,
     pub adaptive: bool,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AudioProfile {
     pub opus_kbps: u16,
     pub sample_rate_hz: u32,
@@ -127,45 +127,45 @@ pub struct AudioProfile {
     pub rnnoise: bool,
     pub ptt: bool,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum GyroTarget {
     DualShock4,
     RelativeMouse,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GyroProfile {
     pub target: GyroTarget,
     pub sensitivity: f32,
     pub smoothing: f32,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StylusProfile {
     pub pressure_gain: f32,
     pub tilt: bool,
     pub hover: bool,
     pub palm_rejection: bool,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InputProfile {
     pub layout: String,
     pub relative_mouse: bool,
     pub gyro: Option<GyroProfile>,
     pub stylus: Option<StylusProfile>,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum TabletLink {
     UsbAdbReverse,
     Bluetooth,
     Lan,
     Internet,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Signal {
     Ice(Vec<u8>),
     Quic(Vec<u8>),
     Wake([u8; 6]),
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Control {
     Configure {
         video: VideoProfile,
@@ -177,7 +177,7 @@ pub enum Control {
     Redeem(InviteId),
     Disconnect,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Packet {
     pub version: u16,
     pub session: SessionId,
@@ -216,5 +216,63 @@ mod tests {
             Control::Observe(Spectator::RequestControl)
         ));
         assert_eq!(packet.sequence, 42);
+    }
+}
+pub fn encode<T: Serialize>(message: &T) -> std::io::Result<Vec<u8>> {
+    let bytes =
+        bincode::serde::encode_to_vec(message, wire_config()).map_err(std::io::Error::other)?;
+    if bytes.len() > MAX_CONTROL_BYTES {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    Ok(bytes)
+}
+pub fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> std::io::Result<T> {
+    if bytes.len() > MAX_CONTROL_BYTES {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let (value, n) =
+        bincode::serde::decode_from_slice(bytes, wire_config()).map_err(std::io::Error::other)?;
+    if n != bytes.len() {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok(value)
+}
+pub fn decode_control(bytes: &[u8], session: SessionId, next: u64) -> std::io::Result<Control> {
+    let p: Packet = decode(bytes)?;
+    if p.version != VERSION || p.session != session || p.sequence != next {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok(p.body)
+}
+impl VideoProfile {
+    pub fn validate(&self) -> std::io::Result<()> {
+        if !(64..=8192).contains(&self.width)
+            || !(64..=8192).contains(&self.height)
+            || self.width % 2 != 0
+            || self.height % 2 != 0
+            || !(30..=240).contains(&self.fps)
+            || !(128..=500_000).contains(&self.max_kbps)
+        {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Chroma {
+    Yuv420,
+    Yuv444,
+}
+impl Telemetry {
+    pub fn milliseconds(&self) -> [f64; 6] {
+        [
+            self.capture_us,
+            self.encode_us,
+            self.rtt_us,
+            self.jitter_us,
+            self.decode_us,
+            self.render_us,
+        ]
+        .map(|us| us as f64 / 1000.)
     }
 }
