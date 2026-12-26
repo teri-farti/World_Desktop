@@ -113,3 +113,7 @@ mod tests {
         assert_eq!(y.control.receive(&data).unwrap(), b"hi");
     }
 }
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "android")]
+pub use android::SystemVault;

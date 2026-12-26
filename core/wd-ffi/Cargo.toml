@@ -9,7 +9,7 @@ license-file.workspace = true
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [features]
-default = []
+default = ["bridge"]
 windows = ["wd-session/windows", "wd-doctor/windows", "wd-protocol/windows"]
 linux = ["wd-session/linux", "wd-doctor/linux", "wd-protocol/linux"]
 android = ["wd-session/android", "wd-doctor/android", "wd-protocol/android"]
@@ -21,5 +21,16 @@ wd-doctor.workspace = true
 wd-protocol.workspace = true
 flutter_rust_bridge = { version = "=2.11.1", optional = true }
 
+wd-net.workspace=true
+wd-input.workspace=true
+wd-crypto.workspace=true
+wd-audit.workspace=true
+wd-capture.workspace=true
+wd-codec.workspace=true
+wd-workspace.workspace=true
+serde_json.workspace=true
+hex.workspace=true
+tokio.workspace=true
+zeroize.workspace=true
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }

@@ -26,3 +26,5 @@ argon2 = "0.5"
 keyring = { version="3", features=["windows-native"] }
 [target.'cfg(target_os="linux")'.dependencies]
 secret-service = { version="5", features=["rt-async-io-crypto-rust"] }
+[target.'cfg(target_os="android")'.dependencies]
+jni="0.21"
