@@ -64,6 +64,7 @@ impl GraphicsCaptureApiHandler for Handler {
     }
 }
 enum Source {
+    Private(Box<dyn Fn() -> io::Result<Pixels> + Send>),
     Window(CaptureControl<Handler, io::Error>, Tx, Window, u32),
     Screen(Box<DxgiDuplicationApi>),
 }
@@ -71,6 +72,13 @@ enum Source {
 pub struct Desktop {
     source: Option<Source>,
     sequence: u64,
+}
+impl Desktop {
+    /// Use the workspace's verified window provider. Never fall back to a monitor.
+    pub fn attach(&mut self, provider: impl Fn() -> io::Result<Pixels> + Send + 'static) {
+        self.stop();
+        self.source = Some(Source::Private(Box::new(provider)));
+    }
 }
 impl Capture for Desktop {
     type Error = io::Error;
@@ -116,6 +124,7 @@ impl Capture for Desktop {
     }
     fn next_frame(&mut self) -> io::Result<Frame<Pixels>> {
         let (start, surface) = match self.source.as_mut().ok_or(io::ErrorKind::NotConnected)? {
+            Source::Private(read) => (Instant::now(), read()?),
             Source::Window(_, rx, window, pid) => {
                 if !window.is_valid() || window.process_id().map_err(err)? != *pid {
                     return Err(io::ErrorKind::PermissionDenied.into());

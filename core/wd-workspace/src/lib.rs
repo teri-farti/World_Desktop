@@ -36,7 +36,7 @@ pub mod ipc;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{Native, WindowTransfer};
+pub use windows::{GuestWindow, Native, WindowTransfer};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -73,6 +73,15 @@ mod seats {
                 .native
                 .channel(id)
         }
+        #[cfg(windows)]
+        pub fn window(&self, id: WorkspaceId) -> io::Result<GuestWindow> {
+            self.displays
+                .values()
+                .find(|d| d.seat == Some(id))
+                .ok_or_else(denied)?
+                .native
+                .window(id)
+        }
         pub fn approve(&mut self, app: PathBuf) -> io::Result<u64> {
             if !app.is_absolute() || !app.is_file() {
                 return Err(denied());
@@ -86,6 +95,11 @@ mod seats {
             d.native.stop()?;
             self.displays.remove(&display);
             Ok(())
+        }
+        pub fn pen_enabled(&self, display: u64) -> bool {
+            self.displays
+                .get(&display)
+                .is_some_and(|d| d.seat.is_none() && matches!(d.tablet, Some((_, true))))
         }
         pub fn source(&self, display: u64) -> io::Result<u64> {
             let d = self.displays.get(&display).ok_or_else(denied)?;

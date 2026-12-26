@@ -311,6 +311,7 @@ pub fn listen(
 fn capture(
     target: Target,
     config: &StreamConfig,
+    #[cfg(windows)] guest: Option<wd_workspace::GuestWindow>,
 ) -> ResultOf<wd_session::Pipeline<wd_capture::Desktop>> {
     let profile = config.profile.clone();
     use wd_capture::Capture;
@@ -337,7 +338,11 @@ fn capture(
         source.start(target).map_err(error)?;
     }
     #[cfg(windows)]
-    source.start(target).map_err(error)?;
+    if let Some(window) = guest {
+        source.attach(move || window.frame())
+    } else {
+        source.start(target).map_err(error)?;
+    }
     let mut codec =
         Ffmpeg::new(Backend::Software, profile.clone(), config.chroma).map_err(error)?;
     codec
@@ -385,7 +390,7 @@ async fn serve(
             let s = h.current(id).map_err(error)?;
             Ok(s.tier == Tier::OwnDevice && s.scope.permissions.stylus)
         })?;
-        if enable {
+        if enable && seats::WS.lock().map_err(error)?.pen_enabled(display) {
             let sink =
                 wd_input::TabletSink::new(display, display_source(display)?).map_err(error)?;
             host(|h| {
@@ -418,6 +423,31 @@ async fn serve(
             .map_err(error)
         })?;
     }
+    #[cfg(windows)]
+    let mut guest = if let Target::Workspace(seat) = target {
+        let window = seats::WS
+            .lock()
+            .map_err(error)?
+            .window(seat)
+            .map_err(error)?;
+        let sink = window.sink().map_err(error)?;
+        let title = window.title().map_err(error)?;
+        host(|h| {
+            h.audit(id, wd_audit::Event::WindowTitle(title.clone()))
+                .map_err(error)?;
+            h.bind(
+                id,
+                Box::new(wd_input::Routed {
+                    sink,
+                    guard: Default::default(),
+                }),
+            )
+            .map_err(error)
+        })?;
+        Some((window, title))
+    } else {
+        None
+    };
     peer.send(&Message::Accepted(id, target.clone()))
         .await
         .map_err(error)?;
@@ -503,8 +533,24 @@ async fn serve(
                         *previous = title;
                     }
                 }
+                #[cfg(windows)]
+                if let Some((window, previous)) = guest.as_mut() {
+                    let title = window.title().map_err(error)?;
+                    if title != *previous {
+                        host(|h| {
+                            h.audit(id, wd_audit::Event::WindowTitle(title.clone()))
+                                .map_err(error)
+                        })?;
+                        *previous = title;
+                    }
+                }
                 if pipeline.is_none() {
-                    pipeline = Some(capture(target.clone(), &config)?)
+                    pipeline = Some(capture(
+                        target.clone(),
+                        &config,
+                        #[cfg(windows)]
+                        guest.as_ref().map(|(w, _)| w.clone()),
+                    )?)
                 }
                 let p = pipeline.as_mut().unwrap();
                 tokio::time::sleep_until(next_frame.into()).await;
@@ -644,9 +690,27 @@ mod seats {
         Ok(hex::encode(s.id.0))
     }
     pub fn launch(id: WorkspaceId, path: String) -> ResultOf<()> {
-        let mut ws = WS.lock().map_err(error)?;
-        let app = ws.approve(path.into()).map_err(error)?;
-        ws.launch(id, app).map_err(error)
+        let name = std::path::Path::new(&path)
+            .file_name()
+            .ok_or("Missing executable name")?
+            .to_string_lossy()
+            .into_owned();
+        {
+            let mut ws = WS.lock().map_err(error)?;
+            let app = ws.approve(path.into()).map_err(error)?;
+            ws.launch(id, app).map_err(error)?;
+        }
+        if let Some(h) = HOST.lock().map_err(error)?.as_mut() {
+            for link in h.indicators() {
+                if link.session.scope.target == Target::Workspace(id)
+                    && h.current(link.session.id).is_ok()
+                {
+                    h.audit(link.session.id, wd_audit::Event::Launched(name.clone()))
+                        .map_err(error)?;
+                }
+            }
+        }
+        Ok(())
     }
     #[cfg(windows)]
     pub fn transfer(from: u64, to: u64, restore: bool) -> ResultOf<()> {

@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::{Arc, Weak};
 use std::{
     io,
     mem::size_of,
@@ -7,6 +8,8 @@ use std::{
     process::Command,
     ptr::{null, null_mut},
 };
+use wd_input::{SeatSink, WindowSink};
+use wd_protocol::Target;
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
@@ -113,7 +116,7 @@ pub struct Native {
     name: String,
     monitor: usize,
     window: WindowTransfer,
-    container: Option<Container>,
+    container: Option<Arc<Container>>,
     active: bool,
 }
 impl Native {
@@ -176,8 +179,18 @@ impl Native {
         if !matches!(sandbox, GuestSandbox::WindowsAppContainer) {
             return Err(denied());
         }
-        self.container = Some(Container::new(&self.name)?);
+        self.container = Some(Arc::new(Container::new(&self.name)?));
         Ok(())
+    }
+    pub(super) fn window(&self, seat: WorkspaceId) -> io::Result<GuestWindow> {
+        let container = self.container.as_ref().ok_or_else(denied)?;
+        let (hwnd, pid) = container.find_window(None).ok_or_else(denied)?;
+        Ok(GuestWindow {
+            owner: Arc::downgrade(container),
+            seat,
+            hwnd,
+            pid,
+        })
     }
     pub fn launch(&mut self, app: &Path) -> io::Result<()> {
         self.container.as_ref().ok_or_else(denied)?.launch(app)
@@ -235,20 +248,15 @@ impl Container {
                 desktop: 0,
                 job: 0,
             };
-            c.desktop = CreateDesktopW(
-                c.name.as_ptr(),
-                null(),
-                null(),
-                0,
-                DESKTOP_CREATEWINDOW
-                    | DESKTOP_CREATEMENU
-                    | DESKTOP_READOBJECTS
-                    | DESKTOP_WRITEOBJECTS,
-                null(),
-            ) as usize;
-            if c.desktop == 0 {
-                return Err(io::Error::last_os_error());
-            }
+            let name = c.name.clone();
+            let sid = sid_text(sid)?;
+            // CreateDesktop assigns the new desktop to its calling thread.
+            // Never make that call from the Flutter or connection thread.
+            c.desktop = std::thread::Builder::new()
+                .name("new-desktop".into())
+                .spawn(move || new_desktop(&name, &sid))?
+                .join()
+                .map_err(|_| denied())??;
             c.job = CreateJobObjectW(null(), null()) as usize;
             if c.job == 0 {
                 return Err(io::Error::last_os_error());
@@ -336,4 +344,293 @@ impl Drop for Container {
             DeleteAppContainerProfile(self.name.as_ptr());
         }
     }
+}
+fn sid_text(sid: PSID) -> io::Result<String> {
+    unsafe {
+        let mut raw = null_mut();
+        check(Authorization::ConvertSidToStringSidW(sid, &mut raw))?;
+        let mut n = 0;
+        while *raw.add(n) != 0 {
+            n += 1;
+        }
+        let result = String::from_utf16(std::slice::from_raw_parts(raw, n)).map_err(|_| denied());
+        LocalFree(raw.cast());
+        result
+    }
+}
+fn token_sid(process: HANDLE, class: TOKEN_INFORMATION_CLASS) -> io::Result<String> {
+    unsafe {
+        let mut token = null_mut();
+        check(OpenProcessToken(process, TOKEN_QUERY, &mut token))?;
+        let mut len = 0;
+        let mut buf = [0usize; 128];
+        let result = check(GetTokenInformation(
+            token,
+            class,
+            buf.as_mut_ptr().cast(),
+            size_of_val(&buf) as u32,
+            &mut len,
+        ));
+        CloseHandle(token);
+        result?;
+        let sid = if class == TokenUser {
+            (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid
+        } else if class == TokenAppContainerSid {
+            (*buf.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer
+        } else {
+            return Err(denied());
+        };
+        if sid.is_null() {
+            return Err(denied());
+        }
+        sid_text(sid)
+    }
+}
+fn new_desktop(name: &[u16], guest: &str) -> io::Result<usize> {
+    unsafe {
+        let owner = token_sid(GetCurrentProcess(), TokenUser)?;
+        let access =
+            DESKTOP_CREATEWINDOW | DESKTOP_CREATEMENU | DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS;
+        let acl = wide(&format!(
+            "D:P(A;;GA;;;{owner})(A;;0x{access:x};;;{guest})S:(ML;;NW;;;LW)"
+        ));
+        let mut descriptor = null_mut();
+        check(
+            Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                acl.as_ptr(),
+                Authorization::SDDL_REVISION_1,
+                &mut descriptor,
+                null_mut(),
+            ),
+        )?;
+        let attr = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor,
+            bInheritHandle: 0,
+        };
+        let desktop = CreateDesktopW(name.as_ptr(), null(), null(), 0, access, &attr);
+        let result = if desktop.is_null() {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(desktop as usize)
+        };
+        LocalFree(descriptor);
+        result
+    }
+}
+
+impl Container {
+    fn owns(&self, pid: u32) -> bool {
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return false;
+            }
+            let mut in_job = 0;
+            let matches = IsProcessInJob(process, self.job as _, &mut in_job) != 0
+                && in_job != 0
+                && token_sid(process, TokenAppContainerSid)
+                    .is_ok_and(|s| sid_text(self.sid as _).is_ok_and(|expected| expected == s));
+            CloseHandle(process);
+            matches
+        }
+    }
+    fn find_window(&self, expected: Option<(usize, u32)>) -> Option<(usize, u32)> {
+        struct Search<'a> {
+            container: &'a Container,
+            expected: Option<(usize, u32)>,
+            found: Option<(usize, u32)>,
+        }
+        unsafe extern "system" fn visit(hwnd: HWND, ptr: LPARAM) -> i32 {
+            unsafe {
+                let s = &mut *(ptr as *mut Search<'_>);
+                let mut pid = 0;
+                if GetWindowThreadProcessId(hwnd, &mut pid) == 0
+                    || IsWindowVisible(hwnd) == 0
+                    || IsIconic(hwnd) != 0
+                {
+                    return 1;
+                }
+                let pair = (hwnd as usize, pid);
+                if s.expected.is_none_or(|e| e == pair) && s.container.owns(pid) {
+                    s.found = Some(pair);
+                    return 0;
+                }
+                1
+            }
+        }
+        let mut state = Search {
+            container: self,
+            expected,
+            found: None,
+        };
+        unsafe {
+            EnumDesktopWindows(self.desktop as _, Some(visit), &mut state as *mut _ as _);
+        }
+        state.found
+    }
+}
+#[derive(Clone)]
+pub struct GuestWindow {
+    owner: Weak<Container>,
+    seat: WorkspaceId,
+    hwnd: usize,
+    pid: u32,
+}
+impl GuestWindow {
+    fn verify(&self) -> io::Result<Arc<Container>> {
+        let c = self.owner.upgrade().ok_or_else(denied)?;
+        c.find_window(Some((self.hwnd, self.pid)))
+            .ok_or_else(denied)?;
+        Ok(c)
+    }
+    pub fn sink(&self) -> io::Result<GuestSink> {
+        let _lease = self.verify()?;
+        let window = WindowSink::open(self.hwnd as _).map_err(|_| denied())?;
+        self.verify()?;
+        Ok(GuestSink {
+            binding: self.clone(),
+            window,
+        })
+    }
+    pub fn title(&self) -> io::Result<String> {
+        self.sink()?.window.title().map_err(|_| denied())
+    }
+    pub fn frame(&self) -> io::Result<wd_capture::Pixels> {
+        let _lease = self.verify()?;
+        let pixels = render_client(self.hwnd as _)?;
+        self.verify()?;
+        Ok(pixels)
+    }
+}
+pub struct GuestSink {
+    binding: GuestWindow,
+    window: WindowSink,
+}
+impl SeatSink for GuestSink {
+    fn focused(&self, target: &Target) -> bool {
+        matches!(target,Target::Workspace(id) if *id==self.binding.seat)
+            && self.binding.verify().is_ok()
+    }
+    fn emit(&mut self, event: wd_input::Input) -> Result<(), wd_input::Error> {
+        let _lease = self.binding.verify().map_err(|_| wd_input::Error::Denied)?;
+        self.window.emit(event)
+    }
+}
+
+/// Cooperative GDI rendering from a private desktop. An unresponsive application
+/// fails this frame. No screen DC is read, even when the guest draws nothing.
+fn render_client(hwnd: HWND) -> io::Result<wd_capture::Pixels> {
+    unsafe {
+        let mut r = RECT::default();
+        check(GetClientRect(hwnd, &mut r))?;
+        let (w, h) = (r.right, r.bottom);
+        if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) {
+            return Err(denied());
+        }
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let dc = CreateCompatibleDC(null_mut());
+        if dc.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let mut bits = null_mut();
+        let image = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if image.is_null() {
+            let e = io::Error::last_os_error();
+            DeleteDC(dc);
+            return Err(e);
+        }
+        let old = SelectObject(dc, image);
+        let result = (|| {
+            if old.is_null() || bits.is_null() {
+                return Err(denied());
+            }
+            let size = (w * h * 4) as usize;
+            bits.cast::<u8>().write_bytes(0, size);
+            let mut reply = 0;
+            if SendMessageTimeoutW(
+                hwnd,
+                WM_PRINT,
+                dc as _,
+                (PRF_CLIENT | PRF_ERASEBKGND | PRF_CHILDREN) as _,
+                SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT,
+                250,
+                &mut reply,
+            ) == 0
+            {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            check(GdiFlush())?;
+            let bgra = std::slice::from_raw_parts(bits.cast::<u8>(), size).to_vec();
+            Ok(wd_capture::Pixels {
+                width: w as _,
+                height: h as _,
+                bgra,
+            })
+        })();
+        if !old.is_null() {
+            SelectObject(dc, old);
+        }
+        DeleteObject(image);
+        DeleteDC(dc);
+        result
+    }
+}
+#[test]
+fn private_desktop_renders_only_its_test_window() {
+    // No monitor or user window is captured. This test never switches the
+    // interactive desktop and never launches a process or installs a driver.
+    let name = wide(&format!("wd-test-{:016x}", rand::random::<u64>()));
+    let desktop = std::thread::spawn(move || new_desktop(&name, "S-1-15-2-1"))
+        .join()
+        .unwrap()
+        .unwrap();
+    let result = std::thread::spawn(move || unsafe {
+        check(SetThreadDesktop(desktop as _))?;
+        let hwnd = CreateWindowExW(
+            0,
+            wide("STATIC").as_ptr(),
+            wide("WD test").as_ptr(),
+            WS_POPUP | windows_sys::Win32::System::SystemServices::SS_WHITERECT,
+            0,
+            0,
+            96,
+            72,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        if hwnd.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let frame = render_client(hwnd);
+        check(DestroyWindow(hwnd))?;
+        assert!(render_client(hwnd).is_err());
+        frame
+    })
+    .join();
+    unsafe {
+        check(CloseDesktop(desktop as _)).unwrap();
+    }
+    let pixels = result.unwrap().unwrap();
+    assert_eq!((pixels.width, pixels.height), (96, 72));
+    assert!(
+        pixels.valid()
+            && pixels
+                .bgra
+                .chunks_exact(4)
+                .any(|p| p[..3] == [255, 255, 255])
+    );
 }
