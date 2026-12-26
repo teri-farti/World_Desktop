@@ -129,6 +129,9 @@ impl<V: Vault> Trust<V> {
         {
             return Err(Error::Untrusted);
         }
+        if old.is_some() {
+            self.forget(id)?;
+        }
         self.0
             .save(&label(id), &[fingerprint(&key).0, key].concat())
     }
@@ -152,6 +155,9 @@ impl<V: Vault> KeyStore for Trust<V> {
     ) -> Result<(), Error> {
         if self.pinned(id)? != old {
             return Err(Error::Untrusted);
+        }
+        if old.is_some() {
+            self.forget(id)?;
         }
         self.0.save(&label(id), &new.0)
     }

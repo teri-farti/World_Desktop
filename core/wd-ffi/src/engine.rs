@@ -113,6 +113,8 @@ enum Request {
     Migrate(String),
 }
 struct Client {
+    remote: DeviceId,
+    _cancel: tokio::sync::oneshot::Sender<()>,
     tx: mpsc::Sender<Request>,
     frames: Arc<Mutex<Option<PendingFrame>>>,
 }
@@ -123,6 +125,17 @@ struct PendingFrame {
 }
 type FrameSlot = Arc<Mutex<Option<PendingFrame>>>;
 static CLIENTS: LazyLock<Mutex<HashMap<SessionId, Client>>> = LazyLock::new(Default::default);
+pub fn revoke_device(remote: DeviceId) -> ResultOf<()> {
+    CLIENTS
+        .lock()
+        .map_err(error)?
+        .retain(|_, client| client.remote != remote);
+    if let Some(h) = HOST.lock().map_err(error)?.as_mut() {
+        h.remove(remote)
+    }
+    changed();
+    Ok(())
+}
 pub fn stop() {
     if let Ok(mut listeners) = LISTENERS.lock() {
         for (_, flag) in listeners.drain() {
@@ -140,8 +153,7 @@ pub fn stop() {
     emit(json!({"connections":[]}))
 }
 pub fn close(id: SessionId) -> ResultOf<()> {
-    if let Some(client) = CLIENTS.lock().map_err(error)?.remove(&id) {
-        let _ = client.tx.try_send(Request::Send(Message::Disconnect));
+    if CLIENTS.lock().map_err(error)?.remove(&id).is_some() {
         return Ok(());
     }
     host(|h| {
@@ -643,6 +655,15 @@ pub fn dial(
             )
             .await
             .map_err(error)?;
+            if TRUST
+                .lock()
+                .map_err(error)?
+                .pinned(expected)
+                .map_err(error)?
+                != Some(peer.keys.fingerprint())
+            {
+                return Err("Pin changed".into());
+            }
             let mut login = login;
             let sent = peer.send(&login).await;
             if let Message::Pin(secret) = &mut login {
@@ -660,7 +681,12 @@ pub fn dial(
             };
             let (sender, mut queue) = mpsc::channel(128);
             let frames = FrameSlot::default();
+            let (cancel, stop) = tokio::sync::oneshot::channel();
             {
+                let trust = TRUST.lock().map_err(error)?;
+                if trust.pinned(expected).map_err(error)? != Some(peer.keys.fingerprint()) {
+                    return Err("Pin changed".into());
+                }
                 let mut clients = CLIENTS.lock().map_err(error)?;
                 if clients.contains_key(&id) {
                     return Err("Session ID in use".into());
@@ -668,6 +694,8 @@ pub fn dial(
                 clients.insert(
                     id,
                     Client {
+                        remote: expected,
+                        _cancel: cancel,
                         tx: sender,
                         frames: frames.clone(),
                     },
@@ -679,7 +707,14 @@ pub fn dial(
                 return Err("Connection cancelled".into());
             }
             emit(json!({"session":session,"target":target}));
-            let result = client_loop(&mut peer, &mut queue, id, addr, &frames).await;
+            let result = tokio::select! {
+                biased;
+                _=stop=>{
+                    let _=tokio::time::timeout(Duration::from_millis(250),peer.send(&Message::Disconnect)).await;
+                    Ok(())
+                }
+                result=client_loop(&mut peer,&mut queue,id,addr,&frames)=>result
+            };
 
             remove_client(id, &frames)?;
             emit(json!({"disconnected":session}));
@@ -1043,6 +1078,8 @@ mod tests {
         CLIENTS.lock().unwrap().insert(
             id,
             Client {
+                remote: DeviceId([5; 32]),
+                _cancel: tokio::sync::oneshot::channel().0,
                 tx,
                 frames: frames.clone(),
             },

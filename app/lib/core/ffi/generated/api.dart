@@ -7,6 +7,8 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
+// These functions are ignored because they are not marked as `pub`: `access_tier`
+
 int protocolVersion() => RustLib.instance.api.crateApiProtocolVersion();
 
 Future<List<String>> diagnostics() =>
@@ -33,6 +35,26 @@ Future<void> startHost({required String auditPath, required String pin}) =>
     RustLib.instance.api.crateApiStartHost(auditPath: auditPath, pin: pin);
 
 Future<void> stopAll() => RustLib.instance.api.crateApiStopAll();
+
+/// Local account labels never enter the signaling service.
+Future<void> rememberPeer({
+  required String deviceId,
+  required String account,
+  required String tier,
+}) => RustLib.instance.api.crateApiRememberPeer(
+  deviceId: deviceId,
+  account: account,
+  tier: tier,
+);
+
+Future<String> accounts() => RustLib.instance.api.crateApiAccounts();
+
+/// Apply the saved device group to a freshly selected target.
+Future<void> authorizePeer({required String deviceId, required String scope}) =>
+    RustLib.instance.api.crateApiAuthorizePeer(
+      deviceId: deviceId,
+      scope: scope,
+    );
 
 Future<void> setPeer({
   required String deviceId,
@@ -222,3 +244,12 @@ Future<List<String>> runDiagnostics({String? stun}) =>
 
 Future<void> forgetPeer({required String deviceId}) =>
     RustLib.instance.api.crateApiForgetPeer(deviceId: deviceId);
+
+/// Read only the session buffer received from the remote peer.
+Future<Uint8List> sessionClipboard({
+  required String sessionId,
+  required bool image,
+}) => RustLib.instance.api.crateApiSessionClipboard(
+  sessionId: sessionId,
+  image: image,
+);

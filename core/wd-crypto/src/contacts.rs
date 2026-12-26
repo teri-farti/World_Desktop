@@ -1,0 +1,99 @@
+//! The local OS account owns this roster. A remote party cannot select its
+//! group. Persist an exact device + fingerprint, never a window or a grant.
+use super::{DeviceId, Error, Fingerprint, Trust, Vault};
+use serde::{Deserialize, Serialize};
+use wd_protocol::{decode, encode, Tier};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Contact {
+    pub device: DeviceId,
+    pub fingerprint: Fingerprint,
+    pub account: String,
+    pub tier: Tier,
+}
+
+fn name(page: u8) -> String {
+    format!("contacts-v1-{page:02x}")
+}
+fn page(id: DeviceId) -> u8 {
+    id.0[0] >> 4
+}
+
+impl<V: Vault> Trust<V> {
+    fn members(&self, n: u8) -> Result<Vec<Contact>, Error> {
+        let Some(blob) = self.0.load(&name(n))? else {
+            return Ok(Vec::new());
+        };
+        let items: Vec<Contact> = decode(&blob).map_err(|_| Error::Unavailable)?;
+        if items
+            .iter()
+            .any(|c| page(c.device) != n || c.tier == Tier::GuestById)
+        {
+            return Err(Error::Unavailable);
+        }
+        Ok(items)
+    }
+    fn save_members(&mut self, n: u8, items: &[Contact]) -> Result<(), Error> {
+        let data = encode(&items).map_err(|_| Error::Unavailable)?;
+        // Keep individual values within the Credential Manager blob limit.
+        if data.len() > 2400 {
+            return Err(Error::Unavailable);
+        }
+        self.0.save(&name(n), &data)
+    }
+    pub fn contacts(&self) -> Result<Vec<Contact>, Error> {
+        let mut contacts = Vec::new();
+        for n in 0..16 {
+            for c in self.members(n)? {
+                if self.pinned(c.device)? == Some(c.fingerprint) {
+                    contacts.push(c)
+                }
+            }
+        }
+        Ok(contacts)
+    }
+    pub fn contact(&self, id: DeviceId) -> Result<Option<Contact>, Error> {
+        let Some(pin) = self.pinned(id)? else {
+            return Ok(None);
+        };
+        Ok(self
+            .members(page(id))?
+            .into_iter()
+            .find(|c| c.device == id && c.fingerprint == pin))
+    }
+    pub fn remember(
+        &mut self,
+        id: DeviceId,
+        account: String,
+        tier: Tier,
+    ) -> Result<Contact, Error> {
+        if tier == Tier::GuestById
+            || account.trim().is_empty()
+            || account.len() > 96
+            || account.chars().any(char::is_control)
+        {
+            return Err(Error::Untrusted);
+        }
+        let fingerprint = self.pinned(id)?.ok_or(Error::Untrusted)?;
+        let c = Contact {
+            device: id,
+            account: account.trim().to_owned(),
+            tier,
+            fingerprint,
+        };
+        let mut members = self.members(page(id))?;
+        members.retain(|p| p.device != id);
+        members.push(c.clone());
+        self.save_members(page(id), &members)?;
+        Ok(c)
+    }
+    pub fn forget(&mut self, id: DeviceId) -> Result<(), Error> {
+        let mut members = self.members(page(id))?;
+        let initial = members.len();
+        members.retain(|p| p.device != id);
+        if members.len() != initial {
+            self.save_members(page(id), &members)?
+        }
+        Ok(())
+    }
+}

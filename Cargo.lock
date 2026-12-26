@@ -3711,6 +3711,7 @@ dependencies = [
  "keyring",
  "rand 0.8.8",
  "secret-service",
+ "serde",
  "sha2 0.10.9",
  "snow",
  "wd-protocol",

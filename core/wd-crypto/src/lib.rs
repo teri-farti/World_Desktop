@@ -1,6 +1,8 @@
 //! Endpoint secrets never enter the signaling service.
 use std::time::Duration;
 use wd_protocol::{BlindEnvelope, DeviceId, Fingerprint, RouteToken, Signal};
+mod contacts;
+pub use contacts::Contact;
 mod noise;
 mod pin;
 mod vault;
@@ -87,6 +89,37 @@ mod tests {
         assert!(t.approve(b.id, None, b.public()).is_err());
         t.approve(b.id, Some(old), b.public()).unwrap();
         assert!(pair(&a, &b).0.finish(&t).is_ok());
+    }
+    #[test]
+    fn roster_survives_restart_but_never_key_replacement() {
+        use wd_protocol::Tier;
+        let mut trust = Trust(Memory::default());
+        let a = Identity::generate();
+        let b = Identity::generate();
+        assert!(trust.remember(a.id, "Alice".into(), Tier::Friend).is_err());
+        trust.approve(a.id, None, a.public()).unwrap();
+        trust.approve(b.id, None, b.public()).unwrap();
+        trust
+            .remember(a.id, "Alice".into(), Tier::CloseFriend)
+            .unwrap();
+        trust.remember(b.id, "Alice".into(), Tier::Friend).unwrap();
+        let mut reopened = Trust(trust.0);
+        assert_eq!(reopened.contacts().unwrap().len(), 2);
+        let old = fingerprint(&a.public());
+        let new = Identity::generate().public();
+        reopened.approve(a.id, Some(old), new).unwrap();
+        assert!(reopened.contact(a.id).unwrap().is_none());
+        reopened
+            .approve(a.id, Some(fingerprint(&new)), a.public())
+            .unwrap();
+        assert!(reopened.contact(a.id).unwrap().is_none());
+        assert_eq!(reopened.contact(b.id).unwrap().unwrap().tier, Tier::Friend);
+        reopened.forget(b.id).unwrap();
+        assert!(reopened.contacts().unwrap().is_empty());
+        assert_eq!(
+            reopened.pinned(b.id).unwrap(),
+            Some(fingerprint(&b.public()))
+        );
     }
     #[test]
     fn opaque_bound_replay_protected_envelopes() {

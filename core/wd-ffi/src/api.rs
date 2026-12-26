@@ -39,17 +39,10 @@ pub fn confirm_key(
 ) -> Result<(), String> {
     let id = DeviceId(bytes(&device_id)?);
     let old = previous.as_deref().map(bytes).transpose()?.map(Fingerprint);
-    TRUST
-        .lock()
-        .map_err(error)?
-        .approve(id, old, bytes(&public_key)?)
-        .map_err(error)?;
+    let mut trust = TRUST.lock().map_err(error)?;
+    trust.approve(id, old, bytes(&public_key)?).map_err(error)?;
     if old.is_some() {
-        let _ = host(|h| {
-            h.remove(id);
-            Ok(())
-        });
-        changed()
+        revoke_device(id)?
     }
     Ok(())
 }
@@ -59,22 +52,60 @@ pub fn start_host(audit_path: String, pin: String) -> Result<(), String> {
 pub fn stop_all() {
     stop()
 }
+fn access_tier(label: &str) -> Result<Tier, String> {
+    match label {
+        "OwnDevice" => Ok(Tier::OwnDevice),
+        "CloseFriend" => Ok(Tier::CloseFriend),
+        "Friend" => Ok(Tier::Friend),
+        _ => Err("Invalid tier".into()),
+    }
+}
+/// Local account labels never enter the signaling service.
+pub fn remember_peer(device_id: String, account: String, tier: String) -> Result<(), String> {
+    let id = DeviceId(bytes(&device_id)?);
+    let mut trust = TRUST.lock().map_err(error)?;
+    trust
+        .remember(id, account, access_tier(&tier)?)
+        .map_err(error)?;
+    revoke_device(id)
+}
+pub fn accounts() -> Result<String, String> {
+    let entries = TRUST.lock().map_err(error)?.contacts().map_err(error)?;
+    let records:Vec<_>=entries.iter().map(|c|json!({
+        "account":c.account,"device_id":hex::encode(c.device.0),"fingerprint":hex::encode(c.fingerprint.0),"tier":c.tier
+    })).collect();
+    Ok(json!(records).to_string())
+}
+/// Apply the saved device group to a freshly selected target.
+pub fn authorize_peer(device_id: String, scope: String) -> Result<(), String> {
+    let id = DeviceId(bytes(&device_id)?);
+    let trust = TRUST.lock().map_err(error)?;
+    let c = trust.contact(id).map_err(error)?.ok_or("Unknown contact")?;
+    host(|h| {
+        h.allow(
+            id,
+            c.fingerprint,
+            c.tier,
+            serde_json::from_str(&scope).map_err(error)?,
+        );
+        Ok(())
+    })?;
+    changed();
+    Ok(())
+}
 pub fn set_peer(device_id: String, tier: String, scope: String) -> Result<(), String> {
     let id = DeviceId(bytes(&device_id)?);
-    let fp = TRUST
-        .lock()
+    let tier = access_tier(&tier)?;
+    let scope = serde_json::from_str(&scope).map_err(error)?;
+    let mut trust = TRUST.lock().map_err(error)?;
+    let account = trust
+        .contact(id)
         .map_err(error)?
-        .pinned(id)
-        .map_err(error)?
-        .ok_or("Confirm key first")?;
-    let tier = match tier.as_str() {
-        "OwnDevice" => Tier::OwnDevice,
-        "CloseFriend" => Tier::CloseFriend,
-        "Friend" => Tier::Friend,
-        _ => return Err("Invalid tier".into()),
-    };
+        .map(|c| c.account)
+        .unwrap_or_else(|| hex::encode(id.0));
     host(|h| {
-        h.allow(id, fp, tier, serde_json::from_str(&scope).map_err(error)?);
+        let c = trust.remember(id, account, tier).map_err(error)?;
+        h.allow(id, c.fingerprint, tier, scope);
         Ok(())
     })?;
     changed();
@@ -351,10 +382,13 @@ pub fn run_diagnostics(stun: Option<String>) -> Vec<String> {
     wd_doctor::diagnostics(stun)
 }
 pub fn forget_peer(device_id: String) -> Result<(), String> {
-    host(|h| {
-        h.remove(DeviceId(bytes(&device_id)?));
-        Ok(())
-    })?;
-    changed();
-    Ok(())
+    let id = DeviceId(bytes(&device_id)?);
+    let mut trust = TRUST.lock().map_err(error)?;
+    revoke_device(id)?;
+    trust.forget(id).map_err(error)
+}
+/// Read only the session buffer received from the remote peer.
+pub fn session_clipboard(session_id: String, image: bool) -> Result<Vec<u8>, String> {
+    let id = SessionId(bytes(&session_id)?);
+    host(|h| h.clipboard(id, image, None).map_err(error))
 }
