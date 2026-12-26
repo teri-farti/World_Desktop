@@ -93,6 +93,23 @@ Future<void> migrateNetwork({
 Future<void> requestFrame({required String sessionId, required bool idr}) =>
     RustLib.instance.api.crateApiRequestFrame(sessionId: sessionId, idr: idr);
 
+/// Desktop fallback when no native texture plugin is registered. A frame can
+/// be taken once and only while it is the latest frame of this session.
+Future<Uint8List> takeFrame({
+  required String sessionId,
+  required BigInt frame,
+}) =>
+    RustLib.instance.api.crateApiTakeFrame(sessionId: sessionId, frame: frame);
+
+/// Call after the Flutter view presents the corresponding BGRA frame.
+Future<void> framePresented({
+  required String sessionId,
+  required BigInt frame,
+}) => RustLib.instance.api.crateApiFramePresented(
+  sessionId: sessionId,
+  frame: frame,
+);
+
 Future<void> sendInput({required String sessionId, required String input}) =>
     RustLib.instance.api.crateApiSendInput(sessionId: sessionId, input: input);
 

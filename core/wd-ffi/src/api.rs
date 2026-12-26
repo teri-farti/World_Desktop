@@ -157,6 +157,15 @@ pub fn request_frame(session_id: String, idr: bool) -> Result<(), String> {
         },
     )
 }
+/// Desktop fallback when no native texture plugin is registered. A frame can
+/// be taken once and only while it is the latest frame of this session.
+pub fn take_frame(session_id: String, frame: u64) -> Result<Vec<u8>, String> {
+    frame_bytes(SessionId(bytes(&session_id)?), frame)
+}
+/// Call after the Flutter view presents the corresponding BGRA frame.
+pub fn frame_presented(session_id: String, frame: u64) -> Result<(), String> {
+    presented(SessionId(bytes(&session_id)?), frame)
+}
 pub fn send_input(session_id: String, input: String) -> Result<(), String> {
     send(
         SessionId(bytes(&session_id)?),

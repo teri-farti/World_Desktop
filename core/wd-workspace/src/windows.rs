@@ -630,7 +630,9 @@ fn private_desktop_renders_only_its_test_window() {
         pixels.valid()
             && pixels
                 .bgra
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .any(|p| p[..3] == [255, 255, 255])
     );
 }

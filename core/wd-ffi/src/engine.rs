@@ -111,8 +111,17 @@ enum Request {
     Send(Message),
     Migrate(String),
 }
-static CLIENTS: LazyLock<Mutex<HashMap<SessionId, mpsc::Sender<Request>>>> =
-    LazyLock::new(Default::default);
+struct Client {
+    tx: mpsc::Sender<Request>,
+    frames: Arc<Mutex<Option<PendingFrame>>>,
+}
+struct PendingFrame {
+    stats: Telemetry,
+    bgra: Option<Vec<u8>>,
+    ready: Instant,
+}
+type FrameSlot = Arc<Mutex<Option<PendingFrame>>>;
+static CLIENTS: LazyLock<Mutex<HashMap<SessionId, Client>>> = LazyLock::new(Default::default);
 pub fn stop() {
     if let Ok(mut listeners) = LISTENERS.lock() {
         for (_, flag) in listeners.drain() {
@@ -130,8 +139,8 @@ pub fn stop() {
     emit(json!({"connections":[]}))
 }
 pub fn close(id: SessionId) -> ResultOf<()> {
-    if let Some(tx) = CLIENTS.lock().map_err(error)?.remove(&id) {
-        let _ = tx.try_send(Request::Send(Message::Disconnect));
+    if let Some(client) = CLIENTS.lock().map_err(error)?.remove(&id) {
+        let _ = client.tx.try_send(Request::Send(Message::Disconnect));
         return Ok(());
     }
     host(|h| {
@@ -153,6 +162,7 @@ fn enqueue(id: SessionId, r: Request) -> ResultOf<()> {
         .map_err(error)?
         .get(&id)
         .ok_or("Disconnected")?
+        .tx
         .try_send(r)
         .map_err(|_| "Queue unavailable".to_string())
 }
@@ -557,9 +567,12 @@ async fn serve(
                 host(|h| h.current(id).map(|_| ()).map_err(error))?;
                 next_frame =
                     Instant::now() + Duration::from_secs_f64(1.0 / p.abr.profile().fps as f64);
+                let profile = p.abr.profile();
                 let (frame, stats) = p.next_unit(network().unwrap_or_default()).map_err(error)?;
                 host(|h| h.current(id).map(|_| ()).map_err(error))?;
-                peer.send(&Message::Stats(stats)).await.map_err(error)?;
+                peer.send(&Message::Stats(stats, profile))
+                    .await
+                    .map_err(error)?;
                 tokio::time::timeout(Duration::from_secs(5), peer.video(&frame))
                     .await
                     .map_err(error)?
@@ -616,22 +629,29 @@ pub fn dial(
                 return Err("Access denied".into());
             };
             let (sender, mut queue) = mpsc::channel(128);
+            let frames = FrameSlot::default();
             {
                 let mut clients = CLIENTS.lock().map_err(error)?;
                 if clients.contains_key(&id) {
                     return Err("Session ID in use".into());
                 }
-                clients.insert(id, sender);
+                clients.insert(
+                    id,
+                    Client {
+                        tx: sender,
+                        frames: frames.clone(),
+                    },
+                );
             }
             let session = hex::encode(id.0);
             if tx.send(Ok(session.clone())).is_err() {
-                CLIENTS.lock().map_err(error)?.remove(&id);
+                remove_client(id, &frames)?;
                 return Err("Connection cancelled".into());
             }
             emit(json!({"session":session,"target":target}));
-            let result = client_loop(&mut peer, &mut queue, id, addr).await;
+            let result = client_loop(&mut peer, &mut queue, id, addr, &frames).await;
 
-            CLIENTS.lock().map_err(error)?.remove(&id);
+            remove_client(id, &frames)?;
             emit(json!({"disconnected":session}));
             result
         };
@@ -782,17 +802,100 @@ desktop_only! {
 #[cfg(target_os = "android")]
 pub fn migrate_clients() {
     if let Ok(clients) = CLIENTS.lock() {
-        for tx in clients.values() {
-            let _ = tx.try_send(Request::Migrate(String::new()));
+        for client in clients.values() {
+            let _ = client.tx.try_send(Request::Migrate(String::new()));
         }
     }
 }
 
+fn remove_client(id: SessionId, slot: &FrameSlot) -> ResultOf<()> {
+    let mut clients = CLIENTS.lock().map_err(error)?;
+    if clients
+        .get(&id)
+        .is_some_and(|c| Arc::ptr_eq(&c.frames, slot))
+    {
+        clients.remove(&id);
+    }
+    Ok(())
+}
+pub fn frame_bytes(id: SessionId, n: u64) -> ResultOf<Vec<u8>> {
+    let slot = CLIENTS
+        .lock()
+        .map_err(error)?
+        .get(&id)
+        .ok_or("Disconnected")?
+        .frames
+        .clone();
+    let mut current = slot.lock().map_err(error)?;
+    current
+        .as_mut()
+        .filter(|f| f.stats.frame == n)
+        .and_then(|f| f.bgra.take())
+        .ok_or_else(|| "Frame unavailable".into())
+}
+pub fn presented(id: SessionId, n: u64) -> ResultOf<()> {
+    let slot = CLIENTS
+        .lock()
+        .map_err(error)?
+        .get(&id)
+        .ok_or("Disconnected")?
+        .frames
+        .clone();
+    let mut state = slot.lock().map_err(error)?;
+    let f = state
+        .take_if(|f| f.stats.frame == n && f.bgra.is_none())
+        .ok_or("Frame unavailable")?;
+    let mut stats = f.stats;
+    stats.render_us = wd_session::micros(f.ready.elapsed());
+    emit(
+        json!({"session":hex::encode(id.0),"presented":n,"telemetry":stats,"ms":stats.milliseconds(),"latency":latency(&stats)}),
+    );
+    Ok(())
+}
+fn latency(stats: &Telemetry) -> serde_json::Value {
+    let [capture, encode, rtt, jitter, decode, render] = stats.milliseconds();
+    json!({"capture_ms":capture,"encode_ms":encode,"network_rtt_ms":rtt,"network_jitter_ms":jitter,"decode_ms":decode,"render_ms":render})
+}
+fn output_frame(
+    slot: &FrameSlot,
+    id: SessionId,
+    frame: wd_codec::AccessUnit,
+    profile: &VideoProfile,
+    stats: &mut Telemetry,
+) -> ResultOf<Option<i64>> {
+    profile.validate().map_err(error)?;
+    if let Some(render) = RENDER.get() {
+        return Ok(Some(render(id, frame, stats)?));
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = slot;
+        Err("Register a Surface before requesting video".into())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        use wd_codec::VideoCodec;
+        let mut codec =
+            wd_codec::Ffmpeg::new(wd_codec::Backend::Software, profile.clone(), Chroma::Yuv420)
+                .map_err(error)?;
+        let start = Instant::now();
+        let pixels = codec.decode(frame).map_err(error)?;
+        stats.decode_us = wd_session::micros(start.elapsed());
+        stats.render_us = 0;
+        *slot.lock().map_err(error)? = Some(PendingFrame {
+            stats: stats.clone(),
+            bgra: Some(pixels.bgra),
+            ready: Instant::now(),
+        });
+        Ok(None)
+    }
+}
 async fn client_loop(
     peer: &mut Peer<Socket>,
     queue: &mut mpsc::Receiver<Request>,
     id: SessionId,
     addr: std::net::SocketAddr,
+    slot: &FrameSlot,
 ) -> ResultOf<()> {
     let session = hex::encode(id.0);
     let mut last_rtt = 0u32;
@@ -831,7 +934,7 @@ async fn client_loop(
         match msg {
             Message::Disconnect => return Ok(()),
             Message::NextFrame | Message::RequestIdr => {
-                let Message::Stats(mut stats) =
+                let Message::Stats(mut stats, profile) =
                     tokio::time::timeout(Duration::from_secs(10), peer.read())
                         .await
                         .map_err(error)?
@@ -850,10 +953,9 @@ async fn client_loop(
                     stats.rtt_us = last_rtt;
                     stats.jitter_us = jitter
                 }
-                let texture =
-                    RENDER.get().ok_or("Native renderer not registered")?(id, frame, &mut stats)?;
+                let texture = output_frame(slot, id, frame, &profile, &mut stats)?;
                 emit(
-                    json!({"session":session,"texture":texture,"telemetry":stats,"ms":stats.milliseconds()}),
+                    json!({"session":session,"texture":texture,"profile":profile,"telemetry":stats,"ms":stats.milliseconds(),"latency":latency(&stats)}),
                 );
             }
             Message::Ping(n) => {
@@ -878,5 +980,46 @@ async fn client_loop(
             }
             _ => {}
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fallback_frame_is_single_use_and_bound_to_session_and_sequence() {
+        let id = SessionId([71; 16]);
+        let stats = Telemetry {
+            frame: 42,
+            capture_us: 1500,
+            encode_us: 3000,
+            rtt_us: 10500,
+            jitter_us: 200,
+            decode_us: 30,
+            render_us: 0,
+            bitrate_kbps: 3000,
+            reason: AbrReason::Stable,
+        };
+        assert_eq!(latency(&stats)["network_rtt_ms"], 10.5);
+        let (tx, _) = mpsc::channel(1);
+        let frames = Arc::new(Mutex::new(Some(PendingFrame {
+            stats,
+            bgra: Some(vec![0, 10, 20, 255]),
+            ready: Instant::now(),
+        })));
+        CLIENTS.lock().unwrap().insert(
+            id,
+            Client {
+                tx,
+                frames: frames.clone(),
+            },
+        );
+        assert!(frame_bytes(SessionId([0; 16]), 42).is_err());
+        assert!(frame_bytes(id, 41).is_err());
+        assert!(presented(id, 42).is_err());
+        assert_eq!(frame_bytes(id, 42).unwrap(), [0, 10, 20, 255]);
+        assert!(frame_bytes(id, 42).is_err());
+        presented(id, 42).unwrap();
+        assert!(presented(id, 42).is_err());
+        remove_client(id, &frames).unwrap();
     }
 }

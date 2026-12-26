@@ -14,7 +14,7 @@ pub enum Message {
     Accepted(SessionId, Target),
     Input(wd_input::Input),
     Overlay(Spectator),
-    Stats(Telemetry),
+    Stats(Telemetry, wd_protocol::VideoProfile),
     Audio(Vec<u8>),
     RequestIdr,
     NextFrame,
@@ -357,12 +357,15 @@ mod tests {
         };
         pipeline.source.start(Target::Window(7)).unwrap();
         let (unit, timing) = pipeline.next_unit((10000, 500, 0)).unwrap();
-        host.send(&Message::Stats(timing.clone())).await.unwrap();
+        host.send(&Message::Stats(timing.clone(), profile.clone()))
+            .await
+            .unwrap();
         host.video(&unit).await.unwrap();
-        let Message::Stats(mut observed) = guest.read().await.unwrap() else {
+        let Message::Stats(mut observed, received_profile) = guest.read().await.unwrap() else {
             panic!()
         };
         assert_eq!(timing, observed);
+        assert_eq!(received_profile, profile);
         let frame = guest.frame().await.unwrap();
         let texture = present(&mut codec(), frame, &mut observed, |pix| {
             assert!(pix.bgra[2] > 240 && pix.bgra[4 * 96] > 240);
