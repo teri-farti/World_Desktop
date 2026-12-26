@@ -13,3 +13,5 @@ android = ["wd-protocol/android"]
 
 [dependencies]
 wd-protocol.workspace = true
+[target.'cfg(windows)'.dependencies]
+windows-capture="2.0.1"

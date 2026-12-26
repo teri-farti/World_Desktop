@@ -21,3 +21,9 @@ wd-capture.workspace = true
 wd-codec.workspace = true
 wd-input.workspace = true
 wd-audio.workspace = true
+sha2.workspace=true
+serde.workspace=true
+serde_json.workspace=true
+tokio.workspace=true
+[dev-dependencies]
+tempfile="3"

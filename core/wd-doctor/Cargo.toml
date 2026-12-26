@@ -12,3 +12,5 @@ linux = []
 android = []
 
 [dependencies]
+rand.workspace=true
+wd-codec.workspace=true

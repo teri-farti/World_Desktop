@@ -1,4 +1,157 @@
-pub enum Backend {
-    Dxgi,
-    Wgc,
+use super::*;
+use std::{
+    io,
+    sync::mpsc::{sync_channel, Receiver, SyncSender},
+    time::Duration,
+};
+use windows_capture::{
+    capture::{CaptureControl, Context, GraphicsCaptureApiHandler},
+    dxgi_duplication_api::{DxgiDuplicationApi, DxgiDuplicationFormat},
+    graphics_capture_api::InternalCaptureControl,
+    monitor::Monitor,
+    settings::*,
+    window::Window,
+};
+type Tx = SyncSender<(Instant, Pixels)>;
+struct Handler(Tx);
+fn err(e: impl std::fmt::Display) -> io::Error {
+    io::Error::other(e.to_string())
+}
+impl GraphicsCaptureApiHandler for Handler {
+    type Flags = Tx;
+    type Error = io::Error;
+    fn new(ctx: Context<Tx>) -> io::Result<Self> {
+        Ok(Self(ctx.flags))
+    }
+    fn on_frame_arrived(
+        &mut self,
+        frame: &mut windows_capture::frame::Frame,
+        control: InternalCaptureControl,
+    ) -> io::Result<()> {
+        let start = Instant::now();
+        let (width, height) = (frame.width(), frame.height());
+        let mut scratch = Vec::new();
+        let bgra = frame
+            .buffer()
+            .map_err(err)?
+            .as_nopadding_buffer(&mut scratch)
+            .to_vec();
+        if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) = self.0.try_send((
+            start,
+            Pixels {
+                width,
+                height,
+                bgra,
+            },
+        )) {
+            control.stop()
+        }
+        Ok(())
+    }
+}
+enum Source {
+    Window(
+        CaptureControl<Handler, io::Error>,
+        Receiver<(Instant, Pixels)>,
+        Window,
+        u32,
+    ),
+    Screen(Box<DxgiDuplicationApi>),
+}
+#[derive(Default)]
+pub struct Desktop {
+    source: Option<Source>,
+    sequence: u64,
+}
+impl Capture for Desktop {
+    type Error = io::Error;
+    type Surface = Pixels;
+    fn start(&mut self, target: Target) -> io::Result<()> {
+        self.stop();
+        self.source = Some(match target {
+            Target::Window(id) | Target::Game(id) => {
+                let window = Window::from_raw_hwnd(id as _);
+                let pid = window.process_id().map_err(err)?;
+                if !window.is_valid() || pid == 0 {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                let (tx, rx) = sync_channel(1);
+                let settings = Settings::new(
+                    window,
+                    CursorCaptureSettings::Default,
+                    DrawBorderSettings::Default,
+                    SecondaryWindowSettings::Exclude,
+                    MinimumUpdateIntervalSettings::Default,
+                    DirtyRegionSettings::Default,
+                    ColorFormat::Bgra8,
+                    tx,
+                );
+                Source::Window(
+                    Handler::start_free_threaded(settings).map_err(err)?,
+                    rx,
+                    window,
+                    pid,
+                )
+            }
+            Target::Physical(id) | Target::VirtualDisplay(id) => {
+                let monitor = Monitor::from_raw_hmonitor(id as _);
+                Source::Screen(Box::new(
+                    DxgiDuplicationApi::new_options(monitor, &[DxgiDuplicationFormat::Bgra8])
+                        .map_err(err)?,
+                ))
+            }
+            _ => return Err(io::ErrorKind::InvalidInput.into()),
+        });
+        Ok(())
+    }
+    fn next_frame(&mut self) -> io::Result<Frame<Pixels>> {
+        let (start, surface) = match self.source.as_mut().ok_or(io::ErrorKind::NotConnected)? {
+            Source::Window(_, rx, window, pid) => {
+                if !window.is_valid() || window.process_id().map_err(err)? != *pid {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                rx.recv_timeout(Duration::from_secs(2)).map_err(err)?
+            }
+            Source::Screen(dxgi) => {
+                let start = Instant::now();
+                let mut frame = dxgi.acquire_next_frame(1000).map_err(err)?;
+                let width = frame.width();
+                let height = frame.height();
+                let mut scratch = Vec::new();
+                let bgra = frame
+                    .buffer()
+                    .map_err(err)?
+                    .as_nopadding_buffer(&mut scratch)
+                    .to_vec();
+                (
+                    start,
+                    Pixels {
+                        width,
+                        height,
+                        bgra,
+                    },
+                )
+            }
+        };
+        if !surface.valid() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.sequence += 1;
+        Ok(Frame {
+            sequence: self.sequence,
+            start,
+            ready: Instant::now(),
+            surface,
+        })
+    }
+    fn stop(&mut self) {
+        if let Some(Source::Window(handle, ..)) = self.source.take() {
+            let _ = handle.stop();
+        }
+    }
+}
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        self.stop()
+    }
 }

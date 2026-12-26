@@ -13,3 +13,7 @@ android = ["wd-protocol/android"]
 
 [dependencies]
 wd-protocol.workspace = true
+rand.workspace=true
+hex.workspace=true
+[target.'cfg(windows)'.dependencies]
+windows-sys={version="0.61",features=["Win32_UI_WindowsAndMessaging","Win32_Graphics_Gdi","Win32_Security","Win32_Security_Authorization","Win32_System_Threading","Win32_System_StationsAndDesktops","Win32_System_Memory","Win32_System_JobObjects","Win32_Security_Isolation","Win32_System_SystemServices"]}

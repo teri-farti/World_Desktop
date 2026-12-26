@@ -205,7 +205,10 @@ impl Mailbox {
 impl WakeOnLan for Mailbox {
     fn wake(&self, target: WakeTarget) -> io::Result<()> {
         match target {
-            WakeTarget::Lan(mac) => wake_lan(mac, std::net::SocketAddrV4::new(std::net::Ipv4Addr::BROADCAST,9)),
+            WakeTarget::Lan(mac) => wake_lan(
+                mac,
+                std::net::SocketAddrV4::new(std::net::Ipv4Addr::BROADCAST, 9),
+            ),
             WakeTarget::Relay { agent, sealed } => self.forward(BlindEnvelope {
                 destination: agent,
                 ciphertext: sealed,

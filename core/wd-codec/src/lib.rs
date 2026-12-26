@@ -1,5 +1,6 @@
 use wd_capture::Frame;
 use wd_protocol::VideoProfile;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
     Nvenc,
     Amf,
@@ -24,4 +25,386 @@ pub trait VideoCodec {
     ) -> Result<Backend, Self::Error>;
     fn encode(&mut self, frame: Frame<Self::Surface>) -> Result<AccessUnit, Self::Error>;
     fn decode(&mut self, unit: AccessUnit) -> Result<Self::Surface, Self::Error>;
+}
+use std::{
+    io::{self, BufRead, BufReader, Read, Write},
+    process::{Child, Command, Stdio},
+    sync::mpsc::{self, Receiver},
+    time::Duration,
+};
+use wd_capture::Pixels;
+use wd_protocol::{Chroma, Codec};
+
+fn format(codec: &Codec) -> &'static str {
+    match codec {
+        Codec::H264 => "h264",
+        Codec::Hevc => "hevc",
+        Codec::Av1 => "av1",
+    }
+}
+fn encoder(b: Backend, c: &Codec) -> String {
+    let suffix = match b {
+        Backend::Nvenc => "nvenc",
+        Backend::Amf => "amf",
+        Backend::Qsv => "qsv",
+        Backend::VaApi => "vaapi",
+        Backend::MediaCodec => "mediacodec",
+        Backend::Software => {
+            return match c {
+                Codec::H264 => "libx264",
+                Codec::Hevc => "libx265",
+                Codec::Av1 => "libaom-av1",
+            }
+            .into()
+        }
+    };
+    format!("{}_{suffix}", format(c))
+}
+fn err() -> io::Error {
+    io::Error::other("FFmpeg codec unavailable or invalid packet")
+}
+fn ffmpeg() -> Command {
+    let mut c = Command::new("ffmpeg");
+    c.args(["-nostdin", "-loglevel", "quiet", "-hide_banner"]);
+    c
+}
+struct Encoder {
+    input: (u32, u32),
+    child: Child,
+    rx: Receiver<Vec<u8>>,
+}
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+impl Encoder {
+    fn start(b: Backend, p: &VideoProfile, chroma: Chroma, input: (u32, u32)) -> io::Result<Self> {
+        let mut cmd = ffmpeg();
+        if b == Backend::VaApi {
+            cmd.args(["-vaapi_device", "/dev/dri/renderD128"]);
+        }
+        let pix = if chroma == Chroma::Yuv444 {
+            "yuv444p"
+        } else {
+            "yuv420p"
+        };
+        let filter = if b == Backend::VaApi {
+            if chroma == Chroma::Yuv444 {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+            format!("scale={}:{},format=nv12,hwupload", p.width, p.height)
+        } else {
+            format!("scale={}:{},format={pix}", p.width, p.height)
+        };
+        cmd.args([
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "bgra",
+            "-video_size",
+            &format!("{}x{}", input.0, input.1),
+            "-framerate",
+            &p.fps.to_string(),
+            "-i",
+            "pipe:0",
+            "-map",
+            "0:v",
+            "-vf",
+            &filter,
+            "-c:v",
+            &encoder(b, &p.codec),
+            "-b:v",
+            &format!("{}k", p.max_kbps),
+            "-bf",
+            "0",
+            "-g",
+            "1",
+            "-threads",
+            "2",
+        ]);
+        match b {
+            Backend::Software if p.codec == Codec::Av1 => {
+                cmd.args([
+                    "-usage",
+                    "realtime",
+                    "-lag-in-frames",
+                    "0",
+                    "-cpu-used",
+                    "8",
+                ]);
+            }
+            Backend::Software => {
+                cmd.args(["-preset", "ultrafast", "-tune", "zerolatency"]);
+                if p.codec == Codec::Hevc {
+                    cmd.args(["-x265-params", "log-level=none:pools=none"]);
+                }
+            }
+            Backend::Nvenc => {
+                cmd.args(["-tune", "ull", "-zerolatency", "1", "-delay", "0"]);
+            }
+            Backend::Qsv => {
+                cmd.args(["-async_depth", "1", "-low_delay_brc", "1"]);
+            }
+            Backend::Amf => {
+                cmd.args(["-usage", "ultralowlatency"]);
+            }
+            Backend::VaApi => {
+                cmd.args(["-async_depth", "1"]);
+            }
+            _ => {}
+        }
+        let mux = if p.codec == Codec::Av1 {
+            "obu"
+        } else {
+            format(&p.codec)
+        };
+        // The first tee sink announces each access unit's byte count. Both
+        // pipes must be drained concurrently with the raw frame writer.
+        let mut child = cmd
+            .args([
+                "-f",
+                "tee",
+                &format!("[f=framecrc:flush_packets=1]pipe:2|[f={mux}:flush_packets=1]pipe:1"),
+            ])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut out = child.stdout.take().unwrap();
+        let meta = child.stderr.take().unwrap();
+        let (tx, rx) = mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            for line in BufReader::new(meta).lines().map_while(Result::ok) {
+                if !line.starts_with("0,") {
+                    continue;
+                }
+                let Some(n) = line
+                    .split(',')
+                    .nth(4)
+                    .and_then(|s| s.trim().parse::<usize>().ok())
+                else {
+                    break;
+                };
+                if !(1..=16_777_216).contains(&n) {
+                    break;
+                }
+                let mut data = vec![0; n];
+                if out.read_exact(&mut data).is_err() || tx.send(data).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self { input, child, rx })
+    }
+    fn push(&mut self, pix: &Pixels) -> io::Result<Vec<u8>> {
+        self.child
+            .stdin
+            .as_mut()
+            .ok_or_else(err)?
+            .write_all(&pix.bgra)?;
+        self.rx
+            .recv_timeout(Duration::from_secs(4))
+            .map_err(|_| err())
+    }
+}
+pub struct Ffmpeg {
+    backend: Backend,
+    profile: VideoProfile,
+    pub chroma: Chroma,
+    worker: Option<Encoder>,
+}
+impl Ffmpeg {
+    pub fn new(backend: Backend, profile: VideoProfile, chroma: Chroma) -> io::Result<Self> {
+        profile.validate()?;
+        Ok(Self {
+            backend,
+            profile,
+            chroma,
+            worker: None,
+        })
+    }
+    pub fn reconfigure(&mut self, profile: VideoProfile) -> io::Result<()> {
+        profile.validate()?;
+        if self.profile != profile {
+            self.worker = None;
+            self.profile = profile
+        }
+        Ok(())
+    }
+    pub fn request_idr(&mut self) {
+        self.worker = None
+    }
+    fn decode_with(&self, data: Vec<u8>, hw: Option<&str>) -> io::Result<Pixels> {
+        if data.is_empty() || data.len() > 16_777_216 {
+            return Err(err());
+        }
+        let mut cmd = ffmpeg();
+        if let Some(accel) = hw {
+            cmd.args(["-hwaccel", accel]);
+        }
+        let p = &self.profile;
+        let mut child = cmd
+            .args([
+                "-max_pixels",
+                "67108864",
+                "-threads",
+                "2",
+                "-f",
+                if p.codec == Codec::Av1 {
+                    "obu"
+                } else {
+                    format(&p.codec)
+                },
+                "-i",
+                "pipe:0",
+                "-frames:v",
+                "1",
+                "-vf",
+                &format!("scale={}:{}", p.width, p.height),
+                "-pix_fmt",
+                "bgra",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut input = child.stdin.take().unwrap();
+        let writer = std::thread::spawn(move || input.write_all(&data));
+        let out = child.wait_with_output()?;
+        writer.join().map_err(|_| err())??;
+        let pixels = Pixels {
+            width: p.width,
+            height: p.height,
+            bgra: out.stdout,
+        };
+        if !out.status.success() || !pixels.valid() {
+            return Err(err());
+        }
+        Ok(pixels)
+    }
+}
+impl VideoCodec for Ffmpeg {
+    type Surface = Pixels;
+    type Error = io::Error;
+    fn configure(
+        &mut self,
+        preferred: Backend,
+        profile: VideoProfile,
+        fallback: bool,
+    ) -> io::Result<Backend> {
+        let mut next = Self::new(preferred, profile, self.chroma)?;
+        if next.sample().is_err() {
+            if !fallback || preferred == Backend::Software {
+                return Err(err());
+            }
+            next.backend = Backend::Software;
+            next.worker = None;
+            next.sample()?;
+        }
+        *self = next;
+        Ok(self.backend)
+    }
+    fn encode(&mut self, frame: Frame<Pixels>) -> io::Result<AccessUnit> {
+        let pix = frame.surface;
+        if !pix.valid() {
+            return Err(err());
+        }
+        let input = (pix.width, pix.height);
+        if self.worker.as_ref().is_none_or(|w| w.input != input) {
+            self.worker = Some(Encoder::start(
+                self.backend,
+                &self.profile,
+                self.chroma,
+                input,
+            )?)
+        }
+        let data = self
+            .worker
+            .as_mut()
+            .unwrap()
+            .push(&pix)
+            .inspect_err(|_| self.worker = None)?;
+        Ok(AccessUnit {
+            sequence: frame.sequence,
+            keyframe: true,
+            data,
+        })
+    }
+    fn decode(&mut self, unit: AccessUnit) -> io::Result<Pixels> {
+        self.decode_with(unit.data, None)
+    }
+}
+impl Ffmpeg {
+    fn sample(&mut self) -> io::Result<Vec<u8>> {
+        let now = std::time::Instant::now();
+        self.encode(Frame {
+            sequence: 0,
+            start: now,
+            ready: now,
+            surface: Pixels {
+                width: 128,
+                height: 128,
+                bgra: vec![127; 128 * 128 * 4],
+            },
+        })
+        .map(|u| u.data)
+    }
+}
+pub fn probe(b: Backend) -> (bool, bool) {
+    let profile = VideoProfile {
+        width: 640,
+        height: 480,
+        fps: 60,
+        max_kbps: 1500,
+        adaptive: false,
+        codec: Codec::H264,
+    };
+    let mut f = Ffmpeg::new(b, profile, Chroma::Yuv420).unwrap();
+    let test = f.sample();
+    let enc = test.is_ok();
+    let test = test.or_else(|_| {
+        f.backend = Backend::Software;
+        f.worker = None;
+        f.sample()
+    });
+    let hw = match b {
+        Backend::Nvenc => Some("cuda"),
+        Backend::Qsv => Some("qsv"),
+        Backend::Amf => Some("d3d11va"),
+        Backend::VaApi => Some("vaapi"),
+        _ => None,
+    };
+    (
+        enc,
+        test.is_ok_and(|bytes| f.decode_with(bytes, hw).is_ok()),
+    )
+}
+#[test]
+fn software_loopback() {
+    if Command::new("ffmpeg").arg("-version").output().is_err() {
+        return;
+    }
+    let mut codec = Ffmpeg::new(
+        Backend::Software,
+        VideoProfile {
+            width: 128,
+            height: 128,
+            fps: 60,
+            max_kbps: 1500,
+            adaptive: true,
+            codec: Codec::H264,
+        },
+        Chroma::Yuv420,
+    )
+    .unwrap();
+    for _ in 0..3 {
+        let data = codec.sample().unwrap();
+        let pix = codec.decode_with(data, None).unwrap();
+        assert!(pix.bgra[0].abs_diff(127) < 6)
+    }
 }
