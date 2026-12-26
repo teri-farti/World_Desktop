@@ -323,11 +323,12 @@ mod tests {
             target: Target::Window(7),
             permissions: Permissions {
                 clipboard_text: true,
+                keyboard: true,
                 pointer: true,
                 ..Default::default()
             },
         };
-        let code = host.invite(scope, Duration::from_secs(60)).unwrap();
+        let code = host.invite(scope.clone(), Duration::from_secs(60)).unwrap();
         client.send(&Message::Invite(code)).await.unwrap();
         let Message::Invite(code) = server.read().await.unwrap() else {
             panic!()
@@ -372,6 +373,17 @@ mod tests {
             .read_for_host(|u| host.permit_upload(id, u).is_ok())
             .await
             .is_err());
+        let next = host.invite(scope, Duration::from_secs(60)).unwrap();
+        let other = host
+            .accept(&server.keys, addr.ip(), Credential::Invite(next))
+            .unwrap();
+        host.control(other, true).unwrap();
+        assert!(host.clipboard(id, false, None).is_err());
+        assert_eq!(
+            host.indicators().iter().filter(|i| i.controlling).count(),
+            1
+        );
+        host.terminate(other);
         let end = host.current(id).unwrap().expires_unix_ms.unwrap();
         host.lost(id, Duration::from_secs(120));
         assert!(host.current(id).is_err());
@@ -379,7 +391,19 @@ mod tests {
         assert!(host.indicators().is_empty());
         assert!(host.resume(id, &server.keys).is_err());
         host.journal().verify(host.journal().head()).unwrap();
-        assert_eq!(host.journal().count(), 3)
+        let entries = (0..host.journal().count())
+            .map(|i| host.journal().read(i).unwrap().unwrap().record.event)
+            .collect::<Vec<_>>();
+        assert!(entries
+            .iter()
+            .any(|e| matches!(e, wd_audit::Event::Control(false))));
+        assert!(entries
+            .iter()
+            .any(|e| matches!(e, wd_audit::Event::Suspended)));
+        assert!(matches!(
+            entries.last(),
+            Some(wd_audit::Event::Disconnected)
+        ));
     }
 
     #[tokio::test]

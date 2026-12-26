@@ -299,22 +299,54 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
             }
         }
     }
+    /// One keyboard/mouse authority per OS target. Gamepad-only participants
+    /// retain their own slots when keyboard control moves to another viewer.
     pub fn control(&mut self, id: SessionId, on: bool) -> Result<(), Error> {
-        self.current(id)?;
-        if !on {
-            self.neutral(id)
+        let session = self.current(id)?.clone();
+        if self.links[&id].controlling == on {
+            return Ok(());
         }
-        let l = self.links.get_mut(&id).ok_or(Unauthorized)?;
-        if on && l.session.scope.permissions.gamepad && l.session.slot.is_none() {
-            if matches!(l.session.scope.target, Target::Workspace(_)) {
-                return Err(Unauthorized);
+        if on {
+            if session.scope.permissions.gamepad && session.slot.is_none() {
+                if matches!(session.scope.target, Target::Workspace(_)) {
+                    return Err(Unauthorized);
+                }
+                let slot = self.pads.auto(session.client).map_err(|_| Unavailable)?;
+                self.links.get_mut(&id).ok_or(Unauthorized)?.session.slot = Some(slot);
             }
-            l.session.slot = Some(self.pads.auto(l.session.client).map_err(|_| Unavailable)?);
+            let previous: Vec<_> = self
+                .links
+                .iter()
+                .filter(|(other, l)| {
+                    **other != id
+                        && l.controlling
+                        && shared_controls(&session.scope, &l.session.scope)
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            for previous in previous {
+                self.disable_control(previous)?;
+            }
+            self.audit(id, Event::Control(true))?;
+            self.links.get_mut(&id).ok_or(Unauthorized)?.controlling = true;
+            Ok(())
+        } else {
+            self.disable_control(id)
         }
-        if !on && l.session.slot.take().is_some() {
+    }
+    fn disable_control(&mut self, id: SessionId) -> Result<(), Error> {
+        self.neutral(id);
+        let l = self.links.get_mut(&id).ok_or(Unauthorized)?;
+        if l.session.slot.take().is_some() {
             self.pads.release(l.session.client)
         }
-        l.controlling = on;
+        l.controlling = false;
+        l.last_usage = None;
+        l.text.clear();
+        l.image.clear();
+        if self.current(id).is_ok() {
+            self.audit(id, Event::Control(false))?;
+        }
         Ok(())
     }
     pub fn swap_gamepad_slots(&mut self, a: Slot, b: Slot) -> Result<(), Error> {
@@ -539,7 +571,7 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
             return Err(Unauthorized);
         }
         l.resume_until = None;
-        Ok(())
+        self.audit(id, Event::Resumed)
     }
     pub fn stop_all(&mut self) {
         for id in self.links.keys().copied().collect::<Vec<_>>() {
@@ -597,6 +629,9 @@ impl<B: GamepadBackend, J: LocalJournal> SessionManager for Host<B, J> {
     }
     fn lost(&mut self, id: SessionId, grace: Duration) {
         self.neutral(id);
+        if self.current(id).is_ok() && self.audit(id, Event::Suspended).is_err() {
+            return;
+        }
         if let Some(l) = self.links.get_mut(&id) {
             l.resume_until
                 .get_or_insert(Instant::now() + grace.min(Duration::from_secs(300)));
@@ -703,4 +738,39 @@ fn rejects_aliases_and_path_components() {
         assert_eq!(validate_filename(name), Err(Unauthorized));
     }
     assert!(validate_filename("sample-01.blend").is_ok());
+}
+
+fn shared_controls(first: &Scope, second: &Scope) -> bool {
+    let exclusive = |p: &Permissions| p.keyboard || p.mouse || p.stylus;
+    let same = match (&first.target, &second.target) {
+        (Target::Window(a), Target::Game(b)) | (Target::Game(a), Target::Window(b)) => a == b,
+        (a, b) => a == b,
+    };
+    same && exclusive(&first.permissions) && exclusive(&second.permissions)
+}
+#[test]
+fn same_window_or_game_needs_single_keyboard_owner() {
+    let mut a = Scope {
+        target: Target::Window(7),
+        permissions: Permissions {
+            keyboard: true,
+            ..Default::default()
+        },
+    };
+    let mut b = Scope {
+        target: Target::Game(7),
+        permissions: Permissions {
+            mouse: true,
+            ..Default::default()
+        },
+    };
+    assert!(shared_controls(&a, &b));
+    b.target = Target::Game(8);
+    assert!(!shared_controls(&a, &b));
+    a.target = Target::Game(8);
+    a.permissions = Permissions {
+        gamepad: true,
+        ..Default::default()
+    };
+    assert!(!shared_controls(&a, &b));
 }

@@ -4,6 +4,9 @@ use wd_protocol::{DeviceId, Fingerprint, Permissions, SessionId, WorkspaceId};
 pub enum Event {
     Connected,
     Disconnected,
+    Control(bool),
+    Suspended,
+    Resumed,
     Used(Permissions),
     File { name: String, bytes: u64 },
     Launched(String),
@@ -78,7 +81,7 @@ fn read_entry(file: &mut File) -> io::Result<Entry> {
 pub struct Journal<V> {
     vault: V,
     file: Mutex<File>,
-    offsets: Vec<u64>,
+    offsets: Vec<(u64, [u8; 32])>,
     head: [u8; 32],
     len: u64,
     poisoned: bool,
@@ -98,15 +101,16 @@ impl<V: Vault> Journal<V> {
         let mut offsets = Vec::new();
         let mut head = [0; 32];
         while file.stream_position()? < len {
-            offsets.push(file.stream_position()?);
+            let offset = file.stream_position()?;
             let e = read_entry(&mut file)?;
-            if e.index != offsets.len() as u64 - 1
+            if e.index != offsets.len() as u64
                 || e.previous != head
                 || digest(e.index, head, &e.record)? != e.digest
             {
                 return Err(invalid());
             }
             head = e.digest;
+            offsets.push((offset, head));
         }
         let journal = Self {
             vault,
@@ -137,6 +141,14 @@ impl<V: Vault> LocalJournal for Journal<V> {
     fn append(&mut self, mut record: Record) -> io::Result<[u8; 32]> {
         if self.poisoned {
             return Err(invalid());
+        }
+        if let Event::WindowTitle(title) = &record.event {
+            if let Some(site) = title.split_whitespace().find(|word| {
+                url::Url::parse(word)
+                    .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
+            }) {
+                record.event = Event::Site(site.to_owned());
+            }
         }
         if let Event::WindowTitle(title) = &mut record.event {
             if let Some(i) = title.find(['?', '#']) {
@@ -176,7 +188,7 @@ impl<V: Vault> LocalJournal for Journal<V> {
         self.vault
             .save(HEAD, &checkpoint(index + 1, next))
             .map_err(|_| invalid())?;
-        self.offsets.push(self.len);
+        self.offsets.push((self.len, next));
         self.len += 4 + bytes.len() as u64;
         self.head = next;
         self.poisoned = false;
@@ -203,16 +215,22 @@ impl<V: Vault> LocalJournal for Journal<V> {
         Ok(())
     }
     fn read(&self, index: u64) -> io::Result<Option<Entry>> {
-        let Some(&offset) = self
+        let Some(&(offset, expected)) = self
             .offsets
             .get(usize::try_from(index).map_err(|_| invalid())?)
         else {
             return Ok(None);
         };
         let mut file = self.file.lock().map_err(|_| invalid())?;
+        if self.poisoned || file.metadata()?.len() != self.len {
+            return Err(invalid());
+        }
         file.seek(SeekFrom::Start(offset))?;
         let entry = read_entry(&mut file)?;
-        if entry.index != index || digest(index, entry.previous, &entry.record)? != entry.digest {
+        if entry.index != index
+            || entry.digest != expected
+            || digest(index, entry.previous, &entry.record)? != entry.digest
+        {
             return Err(invalid());
         }
         Ok(Some(entry))
@@ -247,7 +265,13 @@ mod tests {
         };
         j.append(rec.clone()).unwrap();
         let end = j.len as usize;
-        j.append(rec).unwrap();
+        let mut title = rec;
+        title.event =
+            Event::WindowTitle("Browser https://a:secret@example.com/test?secret#secret".into());
+        j.append(title).unwrap();
+        assert!(
+            matches!(j.read(1).unwrap().unwrap().record.event,Event::Site(url) if url=="https://example.com/test")
+        );
         j.verify(j.head()).unwrap();
         assert!(j.verify([0; 32]).is_err());
         let anchor = j.vault.clone();
