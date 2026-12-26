@@ -15,11 +15,11 @@ Cross-platform, ultra-low-latency remote desktop, game/application streaming, **
 
 ---
 
-**Architecture scaffold.** The sections below describe the product roadmap. Native drivers, media streaming, cryptography and live connections are pending. The workspace currently provides contracts, configuration templates and diagnostic stubs.
+**Development build.** Rust implements authenticated peer connections, encrypted signaling, local audit, media and input adapters. The Flutter shell exposes generated bindings. The feature list below describes the product roadmap. Read the [runtime guide and current limits](docs/RUNTIME.md) before testing with other people. UI and audio processing are separate milestones.
 
 [Architecture](docs/ARCHITECTURE.md) · [Security model](docs/SECURITY_MODEL.md) · [Permissions](docs/PERMISSIONS_MATRIX.md)
 
-## Features
+## Feature roadmap
 
 ### Isolated Virtual Desktops, Multi-Seat & Virtual Couch Co-op
 * **Play & work simultaneously on one PC:** Spin up isolated virtual desktops with dedicated virtual monitors, independent input routing, and separate audio buses — one person works on the physical display while another plays or works remotely on the same machine without stealing focus, cursor, or sound.
@@ -106,33 +106,29 @@ world-desktop/
 
 ## Getting Started
 
-### Prerequisites
-* **Rust** (stable toolchain + `cargo-ndk` for Android)
-* **Flutter SDK** (Windows, Linux, and Android targets)
-* **Windows Host:** Virtual Display Driver (IddCx), Virtual Audio Driver, and a `GamepadBackend` driver (e.g., legacy ViGEmBus or compatible replacement)
-* **Linux Host:** PipeWire, VA-API, `gamescope` / headless Wayland compositor, `systemd`, and `/dev/uinput` permissions
+### Build and verify
 
-### Check the scaffold
-
-Run from the repository root with stable Rust and rustfmt installed.
+Use stable Rust with rustfmt, clippy and a native C toolchain. Put FFmpeg with libx264 on PATH to exercise the media tests. The host adapters and Android bindings have additional [runtime dependencies](docs/RUNTIME.md).
 
 ```bash
 cargo check --workspace --locked
+cargo check --workspace --all-features --locked
+cargo clippy --workspace --all-features --all-targets --locked -- -D warnings
 cargo test --workspace --locked --features windows,linux,android
-cargo run -p wd-doctor
+cargo run --locked -p wd-doctor
+cargo build --locked -p wd-ffi
 ```
 
-The doctor currently reports NotProbed and exits with code 2. Platform features expose contracts on any host. They do not cross-compile binaries. The optional bridge, service, sqlite and postgres features require a native C toolchain for the full check.
+`cargo run --locked -p wd-signaling` starts the local relay on 127.0.0.1:8080 by default. See [server configuration](server/README.md).
 
 ```bash
-cargo check --workspace --all-features --locked
 cd app
 flutter pub get
 flutter analyze
 flutter test
 ```
 
-The Flutter shell uses Dart interfaces until native runners and flutter_rust_bridge code generation are integrated. Use matching bridge packages and generator version 2.11.1. The server binary exits without binding a socket. See server/.env.example for the planned settings.
+Set `WD_FFI_LIBRARY` to the absolute path of the built desktop library to include the native bridge test. The generated Rust and Dart files are committed. Regenerate them with `python scripts/generate_bridge.py` from the repository root using flutter_rust_bridge_codegen 2.11.1 and cargo-expand.
 
 ---
 
