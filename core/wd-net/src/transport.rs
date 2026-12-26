@@ -1,0 +1,153 @@
+use super::{Channel, Link};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use std::{io, net::SocketAddr, process::Command, sync::Arc, time::Duration};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+pub struct Framed<R, W> {
+    rx: R,
+    tx: W,
+}
+fn limit(c: &Channel) -> usize {
+    match c {
+        Channel::Video => 16 * 1024 * 1024,
+        _ => wd_protocol::MAX_CONTROL_BYTES + 24,
+    }
+}
+impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Link for Framed<R, W> {
+    async fn send(&mut self, c: Channel, data: &[u8]) -> io::Result<()> {
+        if data.is_empty() || data.len() > limit(&c) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.tx.write_u8(c as u8).await?;
+        self.tx.write_u32(data.len() as u32).await?;
+        self.tx.write_all(data).await?;
+        self.tx.flush().await
+    }
+    async fn receive(&mut self) -> io::Result<(Channel, Vec<u8>)> {
+        let c = match self.rx.read_u8().await? {
+            0 => Channel::ReliableControl,
+            1 => Channel::Video,
+            2 => Channel::Audio,
+            3 => Channel::Input,
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        };
+        let n = self.rx.read_u32().await? as usize;
+        if n == 0 || n > limit(&c) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut data = vec![0; n];
+        self.rx.read_exact(&mut data).await?;
+        Ok((c, data))
+    }
+}
+pub type TcpLink = Framed<tokio::net::tcp::OwnedReadHalf, tokio::net::tcp::OwnedWriteHalf>;
+pub fn tcp(socket: tokio::net::TcpStream) -> io::Result<TcpLink> {
+    socket.set_nodelay(true)?;
+    let (rx, tx) = socket.into_split();
+    Ok(Framed { rx, tx })
+}
+pub struct UsbReverse {
+    port: String,
+    pub listener: tokio::net::TcpListener,
+}
+impl UsbReverse {
+    pub async fn bind(port: u16) -> io::Result<Self> {
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+        let port = format!("tcp:{}", listener.local_addr()?.port());
+        if !Command::new("adb")
+            .args(["reverse", "--no-rebind", &port, &port])
+            .status()?
+            .success()
+        {
+            return Err(io::Error::other("adb reverse failed"));
+        }
+        Ok(Self { port, listener })
+    }
+}
+impl Drop for UsbReverse {
+    fn drop(&mut self) {
+        let _ = Command::new("adb")
+            .args(["reverse", "--remove", &self.port])
+            .status();
+    }
+}
+pub fn quic_server(
+    addr: SocketAddr,
+    cert: CertificateDer<'static>,
+    key: PrivateKeyDer<'static>,
+) -> io::Result<quinn::Endpoint> {
+    let mut cfg =
+        quinn::ServerConfig::with_single_cert(vec![cert], key).map_err(io::Error::other)?;
+    cfg.migration(true);
+    quinn::Endpoint::server(cfg, addr)
+}
+pub fn quic_client(addr: SocketAddr, cert: CertificateDer<'static>) -> io::Result<quinn::Endpoint> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(cert).map_err(io::Error::other)?;
+    let mut cfg =
+        quinn::ClientConfig::with_root_certificates(Arc::new(roots)).map_err(io::Error::other)?;
+    let mut transport = quinn::TransportConfig::default();
+    transport.keep_alive_interval(Some(Duration::from_secs(3)));
+    cfg.transport_config(Arc::new(transport));
+    let mut ep = quinn::Endpoint::client(addr)?;
+    ep.set_default_client_config(cfg);
+    Ok(ep)
+}
+pub type QuicLink = Framed<quinn::RecvStream, quinn::SendStream>;
+pub async fn stream(conn: &quinn::Connection, outgoing: bool) -> io::Result<QuicLink> {
+    let (tx, rx) = if outgoing {
+        conn.open_bi().await
+    } else {
+        conn.accept_bi().await
+    }
+    .map_err(io::Error::other)?;
+    Ok(Framed { rx, tx })
+}
+#[derive(Default)]
+pub struct NetworkStats {
+    last: u32,
+    jitter: u32,
+    lost: u64,
+    sent: u64,
+}
+impl NetworkStats {
+    pub fn sample(&mut self, conn: &quinn::Connection) -> (u32, u32, u16) {
+        let s = conn.stats().path;
+        let rtt = s.rtt.as_micros().min(u32::MAX as u128) as u32;
+        if self.last != 0 {
+            self.jitter = ((15 * self.jitter as u64 + rtt.abs_diff(self.last) as u64) / 16) as u32
+        }
+        self.last = rtt;
+        let loss = s
+            .lost_packets
+            .saturating_sub(self.lost)
+            .saturating_mul(1000)
+            / s.sent_packets.saturating_sub(self.sent).max(1);
+        self.lost = s.lost_packets;
+        self.sent = s.sent_packets;
+        (rtt, self.jitter, loss.min(1000) as u16)
+    }
+}
+#[tokio::test]
+async fn quic_loopback() {
+    let id = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    let local = "127.0.0.1:0".parse().unwrap();
+    let cert = id.cert.der().clone();
+    let host = quic_server(
+        local,
+        cert.clone(),
+        rustls::pki_types::PrivatePkcs8KeyDer::from(id.key_pair.serialize_der()).into(),
+    )
+    .unwrap();
+    let client = quic_client(local, cert).unwrap();
+    let connect = client
+        .connect(host.local_addr().unwrap(), "localhost")
+        .unwrap();
+    let (a, b) = tokio::join!(connect, async { host.accept().await.unwrap().await });
+    let (a, b) = (a.unwrap(), b.unwrap());
+    let mut tx = stream(&a, true).await.unwrap();
+    tx.send(Channel::Input, b"frame").await.unwrap();
+    let mut rx = stream(&b, false).await.unwrap();
+    let (c, p) = rx.receive().await.unwrap();
+    assert!(matches!(c, Channel::Input));
+    assert_eq!(p, b"frame");
+}
