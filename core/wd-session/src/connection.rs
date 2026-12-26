@@ -17,6 +17,9 @@ pub enum Message {
     Stats(Telemetry),
     Audio(Vec<u8>),
     RequestIdr,
+    NextFrame,
+    Ping(u64),
+    Pong(u64),
     Disconnect,
     Clipboard { image: bool, data: Vec<u8> },
     Wake([u8; 6]),
@@ -170,6 +173,11 @@ pub fn present(
     let texture = render(pixels)?;
     stats.render_us = micros(start.elapsed());
     Ok(texture)
+}
+impl Peer<wd_net::Socket> {
+    pub fn migrate(&self, local: std::net::SocketAddr) -> io::Result<()> {
+        self.link.migrate(local)
+    }
 }
 #[cfg(test)]
 mod tests {

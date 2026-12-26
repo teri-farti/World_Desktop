@@ -91,6 +91,7 @@ struct Live {
     injector: Option<Box<dyn InputGuard + Send>>,
     text: Vec<u8>,
     image: Vec<u8>,
+    last_usage: Option<Permissions>,
 }
 impl Live {
     fn expired(&self, now: Instant, ms: u64) -> bool {
@@ -123,8 +124,9 @@ pub struct Host<B, J> {
     pads: Couch<B>,
     journal: J,
     failed: bool,
-    pending: Option<(SessionId, Fingerprint, Option<[u8; 32]>, Option<Instant>)>,
+    pending: Option<Admission>,
 }
+type Admission = (SessionId, Fingerprint, Option<[u8; 32]>, Option<Instant>);
 pub enum Credential<'a> {
     Pin(&'a [u8]),
     Invite(InviteId),
@@ -326,6 +328,11 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
             Spectator::RequestControl if p.request_control => used.request_control = true,
             _ => return Err(Unauthorized),
         }
+        let live = self.links.get_mut(&id).ok_or(Unauthorized)?;
+        if live.last_usage.as_ref() == Some(&used) {
+            return Ok(());
+        }
+        live.last_usage = Some(used.clone());
         self.audit(id, Event::Used(used))
     }
     pub fn input(&mut self, id: SessionId, event: Input) -> Result<(), Error> {
@@ -361,6 +368,11 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
                     .map_err(|_| Unauthorized)?;
             }
         }
+        let live = self.links.get_mut(&id).ok_or(Unauthorized)?;
+        if live.last_usage.as_ref() == Some(&used) {
+            return Ok(());
+        }
+        live.last_usage = Some(used.clone());
         self.audit(id, Event::Used(used))
     }
     /// The only clipboard storage accessible to peers belongs to this live session.
@@ -515,6 +527,7 @@ impl<B: GamepadBackend, J: LocalJournal> SessionManager for Host<B, J> {
             injector: None,
             text: Vec::new(),
             image: Vec::new(),
+            last_usage: None,
         };
         if live.expired(Instant::now(), now_ms()) {
             return Err(Expired);

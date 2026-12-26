@@ -109,3 +109,117 @@ impl Drop for Digitizer {
         unsafe { DestroySyntheticPointerDevice(self.device) }
     }
 }
+pub struct WindowSink {
+    hwnd: usize,
+    pid: u32,
+    x: i32,
+    y: i32,
+    buttons: u8,
+}
+impl WindowSink {
+    pub fn open(handle: u64) -> Result<Self, Error> {
+        let mut pid = 0;
+        let hwnd = handle as usize;
+        if hwnd == 0 || unsafe { GetWindowThreadProcessId(hwnd as _, &mut pid) } == 0 {
+            return Err(Error::Denied);
+        }
+        Ok(Self {
+            hwnd,
+            pid,
+            x: 0,
+            y: 0,
+            buttons: 0,
+        })
+    }
+    fn valid(&self) -> bool {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(self.hwnd as _, &mut pid) != 0 && pid == self.pid }
+    }
+    fn post(&self, msg: u32, param: usize, data: isize) -> Result<(), Error> {
+        if self.valid() && unsafe { PostMessageW(self.hwnd as _, msg, param, data) } != 0 {
+            Ok(())
+        } else {
+            Err(Error::Disconnected)
+        }
+    }
+    pub fn title(&self) -> Result<String, Error> {
+        if !self.valid() {
+            return Err(Error::Denied);
+        }
+        let mut s = [0u16; 512];
+        let n = unsafe { GetWindowTextW(self.hwnd as _, s.as_mut_ptr(), 512) };
+        Ok(String::from_utf16_lossy(&s[..n as usize]))
+    }
+}
+impl SeatSink for WindowSink {
+    fn focused(&self, target: &Target) -> bool {
+        use windows_sys::Win32::System::StationsAndDesktops::*;
+        if !matches!(target,Target::Window(w)|Target::Game(w) if *w==self.hwnd as u64)
+            || !self.valid()
+        {
+            return false;
+        }
+        unsafe {
+            let d = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);
+            if d.is_null() {
+                return false;
+            }
+            let mut name = [0u16; 64];
+            let mut len = 0;
+            let ok =
+                GetUserObjectInformationW(d, UOI_NAME, name.as_mut_ptr().cast(), 128, &mut len);
+            CloseDesktop(d);
+            ok != 0
+                && String::from_utf16_lossy(
+                    &name[..name.iter().position(|&n| n == 0).unwrap_or(64)],
+                )
+                .eq_ignore_ascii_case("Default")
+                && GetForegroundWindow() as usize == self.hwnd
+        }
+    }
+    fn emit(&mut self, event: Input) -> Result<(), Error> {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+        match event {
+            Input::Key { scan, down } => {
+                let code = if scan > 255 {
+                    0xe000 | scan & 255
+                } else {
+                    scan
+                };
+                let vk = unsafe { MapVirtualKeyW(code as u32, MAPVK_VSC_TO_VK_EX) };
+                if vk == 0 {
+                    return Err(Error::Denied);
+                }
+                let lp = 1 | ((scan as u32) << 16) | if down { 0 } else { 0xc0000000 };
+                self.post(
+                    if down { WM_KEYDOWN } else { WM_KEYUP },
+                    vk as usize,
+                    lp as isize,
+                )
+            }
+            Input::Mouse { dx, dy, buttons } => {
+                let mut r = windows_sys::Win32::Foundation::RECT::default();
+                if unsafe { GetClientRect(self.hwnd as _, &mut r) } == 0 {
+                    return Err(Error::Disconnected);
+                }
+                self.x = self.x.saturating_add(dx).clamp(0, (r.right - 1).max(0));
+                self.y = self.y.saturating_add(dy).clamp(0, (r.bottom - 1).max(0));
+                let point = (self.x | (self.y << 16)) as isize;
+                let flags = (buttons & 3 | ((buttons & 4) << 2)) as usize;
+                self.post(WM_MOUSEMOVE, flags, point)?;
+                for (mask, down, up) in [
+                    (1, WM_LBUTTONDOWN, WM_LBUTTONUP),
+                    (2, WM_RBUTTONDOWN, WM_RBUTTONUP),
+                    (4, WM_MBUTTONDOWN, WM_MBUTTONUP),
+                ] {
+                    if (self.buttons ^ buttons) & mask != 0 {
+                        self.post(if buttons & mask != 0 { down } else { up }, flags, point)?;
+                    }
+                }
+                self.buttons = buttons;
+                Ok(())
+            }
+            _ => Err(Error::Unsupported),
+        }
+    }
+}

@@ -380,6 +380,17 @@ impl<S: SeatSink> InputGuard for Routed<S> {
         }
     }
 }
+impl GamepadBackend for Box<dyn GamepadBackend> {
+    fn attach(&mut self, s: Slot) -> Result<(), Error> {
+        (**self).attach(s)
+    }
+    fn report(&mut self, s: Slot, g: &GamepadState) -> Result<(), Error> {
+        (**self).report(s, g)
+    }
+    fn detach(&mut self, s: Slot) -> Result<(), Error> {
+        (**self).detach(s)
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

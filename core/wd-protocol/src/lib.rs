@@ -185,39 +185,6 @@ pub struct Packet {
     pub body: Control,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn oversized_control_is_rejected() {
-        let signal = Signal::Ice(vec![0; MAX_CONTROL_BYTES + 1]);
-        let encoded = bincode::serde::encode_to_vec(signal, bincode::config::standard()).unwrap();
-        let decoded = bincode::serde::decode_from_slice::<Signal, _>(&encoded, wire_config());
-        assert!(decoded.is_err());
-    }
-
-    #[test]
-    fn v1_round_trip() {
-        let data = bincode::serde::encode_to_vec(
-            Packet {
-                version: VERSION,
-                session: SessionId([1; 16]),
-                sequence: 42,
-                body: Control::Observe(Spectator::RequestControl),
-            },
-            wire_config(),
-        )
-        .unwrap();
-        let (packet, n): (Packet, usize) =
-            bincode::serde::decode_from_slice(&data, wire_config()).unwrap();
-        assert_eq!(n, data.len());
-        assert!(matches!(
-            packet.body,
-            Control::Observe(Spectator::RequestControl)
-        ));
-        assert_eq!(packet.sequence, 42);
-    }
-}
 pub fn encode<T: Serialize>(message: &T) -> std::io::Result<Vec<u8>> {
     let bytes =
         bincode::serde::encode_to_vec(message, wire_config()).map_err(std::io::Error::other)?;
@@ -274,5 +241,38 @@ impl Telemetry {
             self.render_us,
         ]
         .map(|us| us as f64 / 1000.)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn oversized_control_is_rejected() {
+        let signal = Signal::Ice(vec![0; MAX_CONTROL_BYTES + 1]);
+        let encoded = bincode::serde::encode_to_vec(signal, bincode::config::standard()).unwrap();
+        let decoded = bincode::serde::decode_from_slice::<Signal, _>(&encoded, wire_config());
+        assert!(decoded.is_err());
+    }
+
+    #[test]
+    fn v1_round_trip() {
+        let data = bincode::serde::encode_to_vec(
+            Packet {
+                version: VERSION,
+                session: SessionId([1; 16]),
+                sequence: 42,
+                body: Control::Observe(Spectator::RequestControl),
+            },
+            wire_config(),
+        )
+        .unwrap();
+        let (packet, n): (Packet, usize) =
+            bincode::serde::decode_from_slice(&data, wire_config()).unwrap();
+        assert_eq!(n, data.len());
+        assert!(matches!(
+            packet.body,
+            Control::Observe(Spectator::RequestControl)
+        ));
+        assert_eq!(packet.sequence, 42);
     }
 }

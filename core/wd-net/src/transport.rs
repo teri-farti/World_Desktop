@@ -151,3 +151,116 @@ async fn quic_loopback() {
     assert!(matches!(c, Channel::Input));
     assert_eq!(p, b"frame");
 }
+pub enum Socket {
+    Tcp(TcpLink),
+    Quic {
+        ep: quinn::Endpoint,
+        connection: quinn::Connection,
+        link: QuicLink,
+    },
+}
+impl Socket {
+    pub fn connection(&self) -> Option<quinn::Connection> {
+        match self {
+            Self::Quic { connection, .. } => Some(connection.clone()),
+            _ => None,
+        }
+    }
+    pub fn migrate(&self, local: SocketAddr) -> io::Result<()> {
+        match self {
+            Self::Quic { ep, .. } => ep.rebind(std::net::UdpSocket::bind(local)?),
+            _ => Err(io::ErrorKind::Unsupported.into()),
+        }
+    }
+    pub async fn dial(addr: SocketAddr, certificate: Option<Vec<u8>>) -> io::Result<Self> {
+        if let Some(cert) = certificate {
+            let local = if addr.is_ipv4() {
+                SocketAddr::from(([0; 4], 0))
+            } else {
+                SocketAddr::from(([0; 16], 0))
+            };
+            let ep = quic_client(local, cert.into())?;
+            let connection = ep
+                .connect(addr, "world-desktop.local")
+                .map_err(io::Error::other)?
+                .await
+                .map_err(io::Error::other)?;
+            let link = stream(&connection, true).await?;
+            Ok(Self::Quic {
+                ep,
+                connection,
+                link,
+            })
+        } else {
+            tcp(tokio::net::TcpStream::connect(addr).await?).map(Self::Tcp)
+        }
+    }
+}
+impl Link for Socket {
+    async fn send(&mut self, c: Channel, data: &[u8]) -> io::Result<()> {
+        match self {
+            Self::Tcp(t) => t.send(c, data).await,
+            Self::Quic { link, .. } => link.send(c, data).await,
+        }
+    }
+    async fn receive(&mut self) -> io::Result<(Channel, Vec<u8>)> {
+        match self {
+            Self::Tcp(t) => t.receive().await,
+            Self::Quic { link, .. } => link.receive().await,
+        }
+    }
+}
+pub enum Listener {
+    Tcp(tokio::net::TcpListener),
+    Usb(UsbReverse),
+    Quic(quinn::Endpoint),
+}
+impl Listener {
+    pub async fn bind(addr: SocketAddr, kind: &str) -> io::Result<(Self, Option<Vec<u8>>)> {
+        match kind {
+            "usb" if addr.ip().is_loopback() => {
+                Ok((Self::Usb(UsbReverse::bind(addr.port()).await?), None))
+            }
+            "tcp" | "bluetooth-pan" => {
+                Ok((Self::Tcp(tokio::net::TcpListener::bind(addr).await?), None))
+            }
+            "quic" => {
+                let id = rcgen::generate_simple_self_signed(vec!["world-desktop.local".into()])
+                    .map_err(io::Error::other)?;
+                let der = id.cert.der().clone();
+                let key =
+                    rustls::pki_types::PrivatePkcs8KeyDer::from(id.key_pair.serialize_der()).into();
+                Ok((
+                    Self::Quic(quic_server(addr, der.clone(), key)?),
+                    Some(der.to_vec()),
+                ))
+            }
+            _ => Err(io::ErrorKind::InvalidInput.into()),
+        }
+    }
+    pub async fn accept(&self) -> io::Result<(Socket, SocketAddr)> {
+        let (s, addr) = match self {
+            Self::Tcp(t) => t.accept().await?,
+            Self::Usb(u) => u.listener.accept().await?,
+            Self::Quic(ep) => {
+                let connection = ep
+                    .accept()
+                    .await
+                    .ok_or(io::ErrorKind::BrokenPipe)?
+                    .await
+                    .map_err(io::Error::other)?;
+                let addr = connection.remote_address();
+                let link = stream(&connection, false).await?;
+                return Ok((
+                    Socket::Quic {
+                        ep: ep.clone(),
+                        connection,
+                        link,
+                    },
+                    addr,
+                ));
+            }
+        };
+        Ok((Socket::Tcp(tcp(s)?), addr))
+    }
+}
