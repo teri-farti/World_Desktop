@@ -3772,6 +3772,7 @@ dependencies = [
 name = "wd-session"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "serde",
  "sha2 0.10.9",
  "tempfile",
@@ -3784,6 +3785,7 @@ dependencies = [
  "wd-input",
  "wd-net",
  "wd-protocol",
+ "wd-signaling",
  "wd-workspace",
 ]
 

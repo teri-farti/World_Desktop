@@ -26,3 +26,5 @@ serde.workspace=true
 tokio.workspace=true
 [dev-dependencies]
 tempfile="3"
+wd-signaling={path="../../server/wd-signaling"}
+axum="0.8"
