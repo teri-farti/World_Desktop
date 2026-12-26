@@ -83,6 +83,20 @@ fn powershell(script: &str) -> bool {
         &["-NoProfile", "-NonInteractive", "-Command", script],
     )
 }
+fn nat_status(stun: Option<&str>) -> Status {
+    let Some(server) = stun else {
+        return Status::Inconclusive("set WD_STUN_URI or --stun HOST:PORT".into());
+    };
+    match stun::discover(server) {
+        Ok(stun::Nat::Open) => Status::Available("Open mapping, try direct P2P".into()),
+        Ok(stun::Nat::FullCone) => Status::Available("Full Cone, try direct P2P".into()),
+        Ok(stun::Nat::Symmetric) => Status::Available("Symmetric mapping, prefer relay".into()),
+        Ok(stun::Nat::Unknown) => {
+            Status::Inconclusive("filtering unknown, keep relay available".into())
+        }
+        Err(e) => Status::Inconclusive(format!("STUN {e}, keep relay available")),
+    }
+}
 impl Probe for System {
     fn inspect(&self, check: Check) -> Status {
         use Check::*;
@@ -111,16 +125,7 @@ impl Probe for System {
             AudioDevices if cfg!(target_os="linux") => result(check_command("wpctl",&["get-volume","@DEFAULT_AUDIO_SINK@"]),"PipeWire default sink"),
             Uinput|GamepadBackend if cfg!(target_os="linux") => result(std::fs::OpenOptions::new().write(true).open("/dev/uinput").is_ok(),"writable /dev/uinput"),
             GamepadBackend if cfg!(windows) => result(check_command("sc.exe",&["query","ViGEmBus"]),"ViGEmBus service (retired, archived 2023-11-02)"),
-            NatType => {
-                let Some(server)=&self.stun else{return Status::Inconclusive("set WD_STUN_URI or --stun HOST:PORT".into())};
-                match stun::discover(server){
-                    Ok(stun::Nat::Open) => Status::Available("Open mapping, try direct P2P".into()),
-                    Ok(stun::Nat::FullCone) => Status::Available("Full Cone, try direct P2P".into()),
-                    Ok(stun::Nat::Symmetric) => Status::Available("Symmetric mapping, prefer relay".into()),
-                    Ok(stun::Nat::Unknown) => Status::Inconclusive("filtering unknown, keep relay available".into()),
-                    Err(e) => Status::Inconclusive(format!("STUN {e}, keep relay available"))
-                }
-            },
+            NatType => nat_status(self.stun.as_deref()),
             _ => Status::Unsupported
         }
     }
