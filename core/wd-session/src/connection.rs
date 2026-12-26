@@ -6,6 +6,28 @@ use wd_net::{Channel, Link};
 use wd_protocol::{decode, encode, Spectator, Target, Telemetry};
 use Error::*;
 
+const BLOCK: usize = 60 * 1024;
+#[derive(Serialize, Deserialize)]
+pub enum Upload {
+    Clipboard { image: bool },
+    File { name: String, drag: bool },
+}
+impl Upload {
+    pub fn kind(&self) -> Transfer {
+        match self {
+            Self::Clipboard { image: true } => Transfer::Image,
+            Self::Clipboard { image: false } => Transfer::Text,
+            Self::File { drag: true, .. } => Transfer::DragDrop,
+            Self::File { drag: false, .. } => Transfer::File,
+        }
+    }
+    fn limit(&self) -> usize {
+        match self {
+            Self::Clipboard { .. } => 8 * 1024 * 1024,
+            Self::File { .. } => 64 * 1024 * 1024,
+        }
+    }
+}
 #[derive(Serialize, Deserialize)]
 pub enum Message {
     Paired,
@@ -32,6 +54,8 @@ pub enum Message {
     },
     Wake([u8; 6]),
     Resume(SessionId),
+    Begin(Upload, u32),
+    Block(u32, Vec<u8>),
 }
 pub struct Peer<L> {
     pub keys: Keys,
@@ -82,6 +106,31 @@ pub async fn connect<L: Link>(
 }
 impl<L: Link> Peer<L> {
     pub async fn send(&mut self, message: &Message) -> Result<(), Error> {
+        let (upload, bytes) = match message {
+            Message::File { name, drag, data } if data.len() > BLOCK => (
+                Upload::File {
+                    name: name.clone(),
+                    drag: *drag,
+                },
+                data,
+            ),
+            Message::Clipboard { image, data } if data.len() > BLOCK => {
+                (Upload::Clipboard { image: *image }, data)
+            }
+            _ => return self.send_part(message).await,
+        };
+        if bytes.len() > upload.limit() {
+            return Err(Unauthorized);
+        }
+        self.send_part(&Message::Begin(upload, bytes.len() as u32))
+            .await?;
+        for (i, chunk) in bytes.chunks(BLOCK).enumerate() {
+            self.send_part(&Message::Block(i as u32, chunk.to_vec()))
+                .await?;
+        }
+        Ok(())
+    }
+    async fn send_part(&mut self, message: &Message) -> Result<(), Error> {
         let bytes = wd_crypto::Secret::new(encode(message).map_err(|_| Unauthorized)?);
         let data = self.keys.control.send(&bytes).map_err(|_| Unauthorized)?;
         self.link
@@ -101,6 +150,38 @@ impl<L: Link> Peer<L> {
             }
             _ => Err(Unauthorized),
         }
+    }
+    /// Only call after login. No allocation based on declared size, no
+    /// interleaving, and each block has its own authenticated record.
+    pub async fn read_for_host(
+        &mut self,
+        allowed: impl Fn(&Upload) -> bool,
+    ) -> Result<Message, Error> {
+        let message = self.read().await?;
+        let Message::Begin(upload, total) = message else {
+            return Ok(message);
+        };
+        let total = total as usize;
+        if total <= BLOCK || total > upload.limit() || !allowed(&upload) {
+            return Err(Unauthorized);
+        }
+        let mut data = Vec::new();
+        for index in 0..total.div_ceil(BLOCK) {
+            let Message::Block(n, bytes) = self.read().await? else {
+                return Err(Unauthorized);
+            };
+            if n as usize != index
+                || bytes.len() != BLOCK.min(total - data.len())
+                || !allowed(&upload)
+            {
+                return Err(Unauthorized);
+            }
+            data.extend_from_slice(&bytes);
+        }
+        Ok(match upload {
+            Upload::Clipboard { image } => Message::Clipboard { image, data },
+            Upload::File { name, drag } => Message::File { name, data, drag },
+        })
     }
     pub async fn video(&mut self, unit: &wd_codec::AccessUnit) -> Result<(), Error> {
         let mut frame = unit.sequence.to_be_bytes().to_vec();
@@ -263,6 +344,34 @@ mod tests {
         host.control(id, true).unwrap();
         assert_eq!(host.clipboard(id, false, None).unwrap(), Vec::<u8>::new());
         assert!(host.clipboard(id, true, None).is_err());
+        let payload = vec![b'a'; BLOCK * 3 + 13];
+        let msg = Message::Clipboard {
+            image: false,
+            data: payload.clone(),
+        };
+        let (sent, received) = tokio::join!(
+            client.send(&msg),
+            server.read_for_host(|u| host.permit_upload(id, u).is_ok())
+        );
+        sent.unwrap();
+        let Message::Clipboard { image: false, data } = received.unwrap() else {
+            panic!()
+        };
+        assert_eq!(data, payload);
+        client
+            .send(&Message::Begin(
+                Upload::File {
+                    name: "a.txt".into(),
+                    drag: false,
+                },
+                70000,
+            ))
+            .await
+            .unwrap();
+        assert!(server
+            .read_for_host(|u| host.permit_upload(id, u).is_ok())
+            .await
+            .is_err());
         let end = host.current(id).unwrap().expires_unix_ms.unwrap();
         host.lost(id, Duration::from_secs(120));
         assert!(host.current(id).is_err());

@@ -179,7 +179,7 @@ pub fn spectator(session_id: String, overlay: String) -> Result<(), String> {
     )
 }
 pub fn send_clipboard(session_id: String, image: bool, data: Vec<u8>) -> Result<(), String> {
-    if data.len() > 64000 {
+    if data.len() > 8 * 1024 * 1024 {
         return Err("Clipboard item too large".into());
     }
     send(
@@ -326,8 +326,8 @@ pub fn send_file(
     data: Vec<u8>,
     drag: bool,
 ) -> Result<(), String> {
-    if data.len() > 64000 || name.len() > 180 {
-        return Err("File exceeds one control frame".into());
+    if data.len() > 64 * 1024 * 1024 || name.len() > 180 {
+        return Err("File or name exceeds the transfer limit".into());
     }
     send(
         SessionId(bytes(&session_id)?),

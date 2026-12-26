@@ -12,12 +12,14 @@ fn verifier(id: InviteId) -> [u8; 32] {
 }
 pub struct Invites {
     host: DeviceId,
+    issued: std::collections::HashSet<[u8; 32]>,
     unused: HashMap<[u8; 32], (Scope, u64, Instant)>,
 }
 impl Invites {
     pub fn new(host: DeviceId) -> Self {
         Self {
             host,
+            issued: Default::default(),
             unused: HashMap::new(),
         }
     }
@@ -47,7 +49,7 @@ impl Invitations for Invites {
             .checked_add(Duration::from_millis(i.expires_unix_ms - now))
             .ok_or(Expired)?;
         let key = verifier(i.id);
-        if self.unused.contains_key(&key) {
+        if !self.issued.insert(key) {
             return Err(AlreadyUsed);
         }
         self.unused
@@ -417,6 +419,16 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
         live.last_usage = Some(used.clone());
         self.audit(id, Event::Used(used))
     }
+    pub fn permit_upload(&self, id: SessionId, upload: &Upload) -> Result<(), Error> {
+        let p = &self.current(id)?.scope.permissions;
+        if !self.links[&id].controlling || !transfer_allowed(p, upload.kind()) {
+            return Err(Unauthorized);
+        }
+        if let Upload::File { name, .. } = upload {
+            validate_filename(name)?
+        }
+        Ok(())
+    }
     /// The only clipboard storage accessible to peers belongs to this live session.
     pub fn clipboard(
         &mut self,
@@ -480,29 +492,10 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
                 },
             )
             || data.len() > 64 * 1024 * 1024
-            || name.is_empty()
-            || name.len() > 180
-            || name.starts_with('.')
-            || name.ends_with('.')
-            || !name
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
         {
             return Err(Unauthorized);
         }
-        let base = name
-            .split('.')
-            .next()
-            .unwrap_or_default()
-            .to_ascii_uppercase();
-        if matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-            || ["COM", "LPT"].iter().any(|prefix| {
-                base.strip_prefix(prefix)
-                    .is_some_and(|s| s.len() == 1 && s.as_bytes()[0].is_ascii_digit())
-            })
-        {
-            return Err(Unauthorized);
-        }
+        validate_filename(name)?;
         let mut f = std::fs::OpenOptions::new()
             .create_new(true)
             .write(true)
@@ -656,4 +649,58 @@ fn scoped_expiry_and_single_use() {
     assert_eq!(s.scope, scope);
     assert!(s.expires_unix_ms.is_some());
     assert!(matches!(i.redeem(code, client), Err(AlreadyUsed)));
+    assert_eq!(
+        i.issue(OneTimeInvite {
+            id: code,
+            expires_unix_ms: now_ms() + 60000,
+            scope
+        }),
+        Err(AlreadyUsed)
+    );
+}
+
+fn validate_filename(name: &str) -> Result<(), Error> {
+    if name.is_empty()
+        || name.len() > 180
+        || name.starts_with('.')
+        || name.ends_with('.')
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    {
+        return Err(Unauthorized);
+    }
+    let base = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    if matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|prefix| {
+            base.strip_prefix(prefix)
+                .is_some_and(|s| s.len() == 1 && s.as_bytes()[0].is_ascii_digit())
+        })
+    {
+        return Err(Unauthorized);
+    }
+    Ok(())
+}
+#[test]
+fn rejects_aliases_and_path_components() {
+    for name in [
+        "..",
+        "../data",
+        "A:stream",
+        "CON.txt",
+        "nul",
+        "COM9.xml",
+        "Lpt1",
+        "trailing.",
+        "a/b",
+        r"x\y",
+        "",
+    ] {
+        assert_eq!(validate_filename(name), Err(Unauthorized));
+    }
+    assert!(validate_filename("sample-01.blend").is_ok());
 }

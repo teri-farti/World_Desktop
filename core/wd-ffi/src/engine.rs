@@ -109,6 +109,7 @@ type Workers = LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>>;
 static LISTENERS: Workers = LazyLock::new(Default::default);
 enum Request {
     Send(Message),
+    Transfer(Message, tokio::sync::SemaphorePermit<'static>),
     Migrate(String),
 }
 struct Client {
@@ -151,7 +152,16 @@ pub fn close(id: SessionId) -> ResultOf<()> {
     Ok(())
 }
 pub fn send(id: SessionId, message: Message) -> ResultOf<()> {
-    enqueue(id, Request::Send(message))
+    static BYTES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(128 * 1024 * 1024);
+    match &message {
+        Message::Clipboard { data, .. } | Message::File { data, .. } => {
+            let capacity = BYTES
+                .try_acquire_many(data.len().try_into().map_err(error)?)
+                .map_err(error)?;
+            enqueue(id, Request::Transfer(message, capacity))
+        }
+        _ => enqueue(id, Request::Send(message)),
+    }
 }
 pub fn migrate(id: SessionId, local: String) -> ResultOf<()> {
     enqueue(id, Request::Migrate(local))
@@ -475,7 +485,10 @@ async fn serve(
     );
     loop {
         let next = {
-            let read = tokio::time::timeout(Duration::from_secs(15), peer.read());
+            let read = tokio::time::timeout(
+                Duration::from_secs(15),
+                peer.read_for_host(|u| host(|h| h.permit_upload(id, u).map_err(error)).is_ok()),
+            );
             tokio::pin!(read);
             loop {
                 tokio::select! {
@@ -928,6 +941,14 @@ async fn client_loop(
                 Message::RequestIdr
             }
             Request::Send(msg) => msg,
+            Request::Transfer(msg, capacity) => {
+                tokio::time::timeout(Duration::from_secs(60), peer.send(&msg))
+                    .await
+                    .map_err(error)?
+                    .map_err(error)?;
+                drop(capacity);
+                continue;
+            }
         };
         let start = Instant::now();
         peer.send(&msg).await.map_err(error)?;
