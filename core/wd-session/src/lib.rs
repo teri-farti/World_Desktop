@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 use wd_protocol::{DeviceId, InviteId, OneTimeInvite, Permissions, Scope, SessionId, Tier};
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct Session {
     pub id: SessionId,
     pub host: DeviceId,
@@ -9,6 +10,7 @@ pub struct Session {
     pub expires_unix_ms: Option<u64>,
     pub slot: Option<wd_input::Slot>,
 }
+#[derive(Debug, PartialEq)]
 pub enum Error {
     Expired,
     AlreadyUsed,
@@ -29,6 +31,7 @@ pub trait SessionManager {
     fn watchdog(&mut self, now: Instant, unix_ms: u64);
     fn terminate(&mut self, id: SessionId);
 }
+#[derive(Clone, Copy)]
 pub enum Transfer {
     Text,
     Image,
@@ -73,4 +76,14 @@ pub trait Runtime {
     type Capture: wd_capture::Capture;
     type Codec: wd_codec::VideoCodec<Surface = <Self::Capture as wd_capture::Capture>::Surface>;
     type Audio: wd_audio::AudioMixer;
+}
+mod connection;
+mod host;
+pub use connection::*;
+pub use host::*;
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
 }

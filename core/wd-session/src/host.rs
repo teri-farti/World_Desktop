@@ -1,0 +1,589 @@
+use super::*;
+use sha2::{Digest, Sha256};
+use std::{collections::HashMap, net::IpAddr};
+use wd_audit::{Event, LocalJournal, Record};
+use wd_crypto::{random, HostPin, Keys};
+use wd_input::{Couch, CouchSlots, GamepadBackend, Input, InputGuard, Slot};
+use wd_protocol::{Fingerprint, Signal, Spectator, Target};
+use Error::*;
+
+fn verifier(id: InviteId) -> [u8; 32] {
+    Sha256::digest(id.0).into()
+}
+pub struct Invites {
+    host: DeviceId,
+    unused: HashMap<[u8; 32], (Scope, u64, Instant)>,
+}
+impl Invites {
+    pub fn new(host: DeviceId) -> Self {
+        Self {
+            host,
+            unused: HashMap::new(),
+        }
+    }
+    pub fn link(&mut self, scope: Scope, ttl: Duration) -> Result<InviteId, Error> {
+        let id = InviteId(random());
+        let expiry = now_ms()
+            .checked_add(ttl.as_millis().try_into().map_err(|_| Expired)?)
+            .ok_or(Expired)?;
+        self.issue(OneTimeInvite {
+            id,
+            scope,
+            expires_unix_ms: expiry,
+        })?;
+        Ok(id)
+    }
+}
+impl Invitations for Invites {
+    fn issue(&mut self, i: OneTimeInvite) -> Result<(), Error> {
+        let now = now_ms();
+        if i.expires_unix_ms <= now {
+            return Err(Expired);
+        }
+        if matches!(i.scope.target, Target::Physical(_)) {
+            return Err(Unauthorized);
+        }
+        let deadline = Instant::now()
+            .checked_add(Duration::from_millis(i.expires_unix_ms - now))
+            .ok_or(Expired)?;
+        let key = verifier(i.id);
+        if self.unused.contains_key(&key) {
+            return Err(AlreadyUsed);
+        }
+        self.unused
+            .insert(key, (i.scope, i.expires_unix_ms, deadline));
+        Ok(())
+    }
+    fn redeem(&mut self, id: InviteId, client: DeviceId) -> Result<Session, Error> {
+        let (scope, end, deadline) = self.unused.remove(&verifier(id)).ok_or(AlreadyUsed)?;
+        if end <= now_ms() || Instant::now() >= deadline {
+            return Err(Expired);
+        }
+        Ok(Session {
+            id: SessionId(random()),
+            host: self.host,
+            client,
+            tier: Tier::GuestById,
+            scope,
+            expires_unix_ms: Some(end),
+            slot: None,
+        })
+    }
+    fn revoke(&mut self, id: InviteId) {
+        self.unused.remove(&verifier(id));
+    }
+}
+#[derive(Clone, serde::Serialize)]
+pub struct Indicator {
+    pub session: Session,
+    pub fingerprint: Fingerprint,
+    pub controlling: bool,
+    pub suspended: bool,
+    pub microphone: bool,
+}
+struct Live {
+    session: Session,
+    fp: Fingerprint,
+    invite: Option<[u8; 32]>,
+    deadline: Option<Instant>,
+    resume_until: Option<Instant>,
+    controlling: bool,
+    injector: Option<Box<dyn InputGuard + Send>>,
+    text: Vec<u8>,
+    image: Vec<u8>,
+}
+impl Live {
+    fn expired(&self, now: Instant, ms: u64) -> bool {
+        self.deadline.is_some_and(|t| t <= now)
+            || self.session.expires_unix_ms.is_some_and(|t| t <= ms)
+            || self.resume_until.is_some_and(|t| t <= now)
+    }
+    fn record(&self, event: Event) -> Record {
+        Record {
+            at_unix_ms: now_ms(),
+            session: self.session.id,
+            peer: self.session.client,
+            fingerprint: self.fp,
+            workspace: match self.session.scope.target {
+                Target::Workspace(w) => Some(w),
+                _ => None,
+            },
+            event,
+        }
+    }
+}
+/// All mutations run under a single host lock. No category or scope comes from the network.
+pub struct Host<B, J> {
+    id: DeviceId,
+    pin: HostPin,
+    peers: HashMap<DeviceId, (Fingerprint, Tier, Scope)>,
+    guest: Option<Scope>,
+    invitations: Invites,
+    links: HashMap<SessionId, Live>,
+    pads: Couch<B>,
+    journal: J,
+    failed: bool,
+    pending: Option<(SessionId, Fingerprint, Option<[u8; 32]>, Option<Instant>)>,
+}
+pub enum Credential<'a> {
+    Pin(&'a [u8]),
+    Invite(InviteId),
+    Paired,
+}
+impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
+    pub fn new(id: DeviceId, pin: HostPin, backend: B, journal: J) -> Self {
+        Self {
+            id,
+            pin,
+            peers: HashMap::new(),
+            guest: None,
+            invitations: Invites::new(id),
+            links: HashMap::new(),
+            pads: Couch::new(backend),
+            journal,
+            failed: false,
+            pending: None,
+        }
+    }
+    pub fn journal(&self) -> &J {
+        &self.journal
+    }
+    pub fn allow(&mut self, peer: DeviceId, fp: Fingerprint, tier: Tier, scope: Scope) {
+        self.remove(peer);
+        self.peers.insert(peer, (fp, tier, scope));
+    }
+    pub fn remove(&mut self, peer: DeviceId) {
+        self.peers.remove(&peer);
+        let ids: Vec<_> = self
+            .links
+            .iter()
+            .filter(|(_, l)| l.session.client == peer)
+            .map(|(&id, _)| id)
+            .collect();
+        for id in ids {
+            self.terminate(id)
+        }
+    }
+    pub fn allow_pin(&mut self, scope: Option<Scope>) -> Result<(), Error> {
+        if scope
+            .as_ref()
+            .is_some_and(|s| matches!(s.target, Target::Physical(_)))
+        {
+            return Err(Unauthorized);
+        }
+        self.guest = scope;
+        Ok(())
+    }
+    pub fn invite(&mut self, scope: Scope, ttl: Duration) -> Result<InviteId, Error> {
+        self.invitations.link(scope, ttl)
+    }
+    pub fn revoke(&mut self, invite: InviteId) {
+        self.invitations.revoke(invite);
+        let ids: Vec<_> = self
+            .links
+            .iter()
+            .filter(|(_, l)| l.invite == Some(verifier(invite)))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in ids {
+            self.terminate(id)
+        }
+    }
+    pub fn accept(
+        &mut self,
+        keys: &Keys,
+        ip: IpAddr,
+        credential: Credential<'_>,
+    ) -> Result<SessionId, Error> {
+        let client = keys.peer();
+        let fp = keys.fingerprint();
+        let mut invite = None;
+        let mut deadline = None;
+        let s = match credential {
+            Credential::Invite(id) => {
+                invite = Some(verifier(id));
+                deadline = self.invitations.unused.get(&verifier(id)).map(|v| v.2);
+                self.invitations.redeem(id, client)?
+            }
+            other => {
+                let (tier, scope) = match other {
+                    Credential::Pin(pin) => {
+                        self.pin.verify(ip, client, pin).map_err(|_| Unauthorized)?;
+                        (Tier::GuestById, self.guest.clone().ok_or(Unauthorized)?)
+                    }
+                    Credential::Paired => {
+                        let (key, tier, scope) = self.peers.get(&client).ok_or(Unauthorized)?;
+                        if *key != fp || *tier == Tier::GuestById {
+                            return Err(Unauthorized);
+                        }
+                        (*tier, scope.clone())
+                    }
+                    Credential::Invite(_) => return Err(Unauthorized),
+                };
+                Session {
+                    id: SessionId(random()),
+                    host: self.id,
+                    client,
+                    tier,
+                    scope,
+                    expires_unix_ms: None,
+                    slot: None,
+                }
+            }
+        };
+        let id = s.id;
+        self.pending = Some((id, fp, invite, deadline));
+        self.start(s)?;
+        Ok(id)
+    }
+    pub fn indicators(&self) -> Vec<Indicator> {
+        self.links
+            .values()
+            .map(|l| Indicator {
+                session: l.session.clone(),
+                fingerprint: l.fp,
+                controlling: l.controlling,
+                suspended: l.resume_until.is_some(),
+                microphone: l.controlling && l.session.scope.permissions.microphone,
+            })
+            .collect()
+    }
+    pub fn current(&self, id: SessionId) -> Result<&Session, Error> {
+        let l = self.links.get(&id).ok_or(Unauthorized)?;
+        if self.failed || l.resume_until.is_some() || l.expired(Instant::now(), now_ms()) {
+            return Err(Expired);
+        }
+        Ok(&l.session)
+    }
+    pub fn audit(&mut self, id: SessionId, event: Event) -> Result<(), Error> {
+        self.current(id)?;
+        let r = self.links[&id].record(event);
+        if self.journal.append(r).is_err() {
+            self.failed = true;
+            self.stop_all();
+            return Err(Unavailable);
+        }
+        Ok(())
+    }
+    pub fn bind(&mut self, id: SessionId, sink: Box<dyn InputGuard + Send>) -> Result<(), Error> {
+        self.current(id)?;
+        let l = self.links.get_mut(&id).ok_or(Unauthorized)?;
+        if let Some(old) = l.injector.as_mut() {
+            old.reset()
+        }
+        l.injector = Some(sink);
+        Ok(())
+    }
+    fn neutral(&mut self, id: SessionId) {
+        if let Some(l) = self.links.get_mut(&id) {
+            if let Some(i) = l.injector.as_mut() {
+                i.reset()
+            }
+            if l.session.slot.is_some()
+                && self
+                    .pads
+                    .report(l.session.client, &Default::default())
+                    .is_err()
+            {
+                self.pads.release(l.session.client);
+                l.session.slot = None;
+            }
+        }
+    }
+    pub fn control(&mut self, id: SessionId, on: bool) -> Result<(), Error> {
+        self.current(id)?;
+        if !on {
+            self.neutral(id)
+        }
+        let l = self.links.get_mut(&id).ok_or(Unauthorized)?;
+        if on && l.session.scope.permissions.gamepad && l.session.slot.is_none() {
+            l.session.slot = Some(self.pads.auto(l.session.client).map_err(|_| Unavailable)?);
+        }
+        if !on && l.session.slot.take().is_some() {
+            self.pads.release(l.session.client)
+        }
+        l.controlling = on;
+        Ok(())
+    }
+    pub fn swap_gamepad_slots(&mut self, a: Slot, b: Slot) -> Result<(), Error> {
+        self.pads.swap(a, b).map_err(|_| Unavailable)?;
+        for l in self.links.values_mut().filter(|l| l.session.slot.is_some()) {
+            l.session.slot = self.pads.slot(l.session.client)
+        }
+        Ok(())
+    }
+    pub fn observe(&mut self, id: SessionId, s: &Spectator) -> Result<(), Error> {
+        let p = &self.current(id)?.scope.permissions;
+        let xy = |x: &f32, y: &f32| (0.0..=1.).contains(x) && (0.0..=1.).contains(y);
+        let mut used = Permissions::default();
+        match s {
+            Spectator::Pointer { x, y } if p.pointer && xy(x, y) => used.pointer = true,
+            Spectator::Mark { x, y, ttl_ms }
+                if p.annotate && xy(x, y) && (1..=10000).contains(ttl_ms) =>
+            {
+                used.annotate = true
+            }
+            Spectator::RequestControl if p.request_control => used.request_control = true,
+            _ => return Err(Unauthorized),
+        }
+        self.audit(id, Event::Used(used))
+    }
+    pub fn input(&mut self, id: SessionId, event: Input) -> Result<(), Error> {
+        let s = self.current(id)?.clone();
+        let l = self.links.get_mut(&id).ok_or(Unauthorized)?;
+        if !l.controlling {
+            return Err(Unauthorized);
+        }
+        let p = &s.scope.permissions;
+        let mut used = Permissions::default();
+        match event {
+            Input::Pad(_, state)
+                if s.slot.is_some() && p.gamepad && (state.motion == [0.; 3] || p.gyro) =>
+            {
+                self.pads
+                    .report(s.client, &state)
+                    .map_err(|_| Unavailable)?;
+                used.gamepad = true;
+                used.gyro = state.motion != [0.; 3]
+            }
+            Input::Pad(..) => return Err(Unauthorized),
+            other => {
+                match &other {
+                    Input::Key { .. } => used.keyboard = true,
+                    Input::Mouse { .. } => used.mouse = true,
+                    Input::Pen { .. } | Input::Stylus(_) => used.stylus = true,
+                    _ => used.gyro = true,
+                }
+                l.injector
+                    .as_mut()
+                    .ok_or(Unavailable)?
+                    .inject_checked(s.tier, &s.scope.target, p, other)
+                    .map_err(|_| Unauthorized)?;
+            }
+        }
+        self.audit(id, Event::Used(used))
+    }
+    /// The only clipboard storage accessible to peers belongs to this live session.
+    pub fn clipboard(
+        &mut self,
+        id: SessionId,
+        image: bool,
+        write: Option<Vec<u8>>,
+    ) -> Result<Vec<u8>, Error> {
+        let p = &self.current(id)?.scope.permissions;
+        if !self.links[&id].controlling
+            || !transfer_allowed(
+                p,
+                if image {
+                    Transfer::Image
+                } else {
+                    Transfer::Text
+                },
+            )
+        {
+            return Err(Unauthorized);
+        }
+        if let Some(bytes) = &write {
+            if bytes.len() > 8 * 1024 * 1024
+                || (image && !bytes.starts_with(b"\x89PNG\r\n\x1a\n"))
+                || (!image && std::str::from_utf8(bytes).is_err())
+            {
+                return Err(Unauthorized);
+            }
+        }
+        self.audit(
+            id,
+            Event::Used(Permissions {
+                clipboard_text: !image,
+                clipboard_images: image,
+                ..Default::default()
+            }),
+        )?;
+        let l = self.links.get_mut(&id).ok_or(Unauthorized)?;
+        let slot = if image { &mut l.image } else { &mut l.text };
+        if let Some(bytes) = write {
+            *slot = bytes
+        }
+        Ok(slot.clone())
+    }
+    pub fn file(
+        &mut self,
+        id: SessionId,
+        dir: &std::path::Path,
+        name: &str,
+        data: &[u8],
+        drag: bool,
+    ) -> Result<(), Error> {
+        use std::io::Write;
+        let p = &self.current(id)?.scope.permissions;
+        if !self.links[&id].controlling
+            || !transfer_allowed(
+                p,
+                if drag {
+                    Transfer::DragDrop
+                } else {
+                    Transfer::File
+                },
+            )
+            || data.len() > 64 * 1024 * 1024
+            || name.is_empty()
+            || name.len() > 180
+            || name.starts_with('.')
+            || name.ends_with('.')
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        {
+            return Err(Unauthorized);
+        }
+        let mut f = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(dir.join(name))
+            .map_err(|_| Unavailable)?;
+        f.write_all(data)
+            .and_then(|_| f.sync_data())
+            .map_err(|_| Unavailable)?;
+        self.audit(
+            id,
+            Event::File {
+                name: name.into(),
+                bytes: data.len() as u64,
+            },
+        )
+    }
+    pub fn wake(&mut self, id: SessionId, signal: Signal, permitted: [u8; 6]) -> Result<(), Error> {
+        if !self.current(id)?.scope.permissions.wake || signal != Signal::Wake(permitted) {
+            return Err(Unauthorized);
+        }
+        self.audit(
+            id,
+            Event::Used(Permissions {
+                wake: true,
+                ..Default::default()
+            }),
+        )?;
+        wd_net::wake_lan(
+            permitted,
+            std::net::SocketAddrV4::new(std::net::Ipv4Addr::BROADCAST, 9),
+        )
+        .map_err(|_| Unavailable)
+    }
+    pub fn resume(&mut self, id: SessionId, keys: &Keys) -> Result<(), Error> {
+        let l = self.links.get_mut(&id).ok_or(Unauthorized)?;
+        if l.resume_until.is_none()
+            || l.expired(Instant::now(), now_ms())
+            || l.session.client != keys.peer()
+            || l.fp != keys.fingerprint()
+        {
+            return Err(Unauthorized);
+        }
+        l.resume_until = None;
+        Ok(())
+    }
+    pub fn stop_all(&mut self) {
+        for id in self.links.keys().copied().collect::<Vec<_>>() {
+            self.terminate(id)
+        }
+    }
+}
+impl<B: GamepadBackend, J: LocalJournal> SessionManager for Host<B, J> {
+    fn start(&mut self, mut s: Session) -> Result<(), Error> {
+        let (id, fp, invite, deadline) = self.pending.take().ok_or(Unauthorized)?;
+        if id != s.id || self.failed || self.links.contains_key(&id) {
+            return Err(Unauthorized);
+        }
+        let p = &mut s.scope.permissions;
+        if matches!(s.tier, Tier::GuestById | Tier::Friend) {
+            p.bypass_input_guard = false;
+            p.wake = false;
+            p.power = false
+        }
+        if s.tier == Tier::GuestById {
+            p.transfer_window = false;
+            if !matches!(s.scope.target, Target::Workspace(_)) {
+                p.launch_app = false
+            }
+        }
+        let live = Live {
+            session: s,
+            fp,
+            deadline,
+            invite,
+            controlling: false,
+            resume_until: None,
+            injector: None,
+            text: Vec::new(),
+            image: Vec::new(),
+        };
+        if live.expired(Instant::now(), now_ms()) {
+            return Err(Expired);
+        }
+        self.links.insert(id, live);
+        self.audit(id, Event::Connected)
+    }
+    fn active(&self, device: DeviceId) -> Vec<SessionId> {
+        self.links
+            .iter()
+            .filter(|(id, l)| {
+                (l.session.client == device || l.session.host == device)
+                    && self.current(**id).is_ok()
+            })
+            .map(|(&id, _)| id)
+            .collect()
+    }
+    fn lost(&mut self, id: SessionId, grace: Duration) {
+        self.neutral(id);
+        if let Some(l) = self.links.get_mut(&id) {
+            l.resume_until
+                .get_or_insert(Instant::now() + grace.min(Duration::from_secs(300)));
+        }
+    }
+    fn watchdog(&mut self, now: Instant, unix_ms: u64) {
+        self.invitations
+            .unused
+            .retain(|_, (_, end, t)| *end > unix_ms && *t > now);
+        let dead: Vec<_> = self
+            .links
+            .iter()
+            .filter(|(_, l)| l.expired(now, unix_ms))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in dead {
+            self.terminate(id)
+        }
+    }
+    fn terminate(&mut self, id: SessionId) {
+        self.neutral(id);
+        if let Some(l) = self.links.remove(&id) {
+            if l.session.slot.is_some() {
+                self.pads.release(l.session.client)
+            }
+            if self.journal.append(l.record(Event::Disconnected)).is_err() {
+                self.failed = true
+            }
+        }
+    }
+}
+#[test]
+fn scoped_expiry_and_single_use() {
+    let mut i = Invites::new(DeviceId([1; 32]));
+    let client = DeviceId([2; 32]);
+    let scope = Scope {
+        target: Target::Window(5),
+        permissions: Default::default(),
+    };
+    assert_eq!(
+        i.issue(OneTimeInvite {
+            id: InviteId([4; 32]),
+            expires_unix_ms: now_ms(),
+            scope: scope.clone()
+        }),
+        Err(Expired)
+    );
+    let code = i.link(scope.clone(), Duration::from_secs(60)).unwrap();
+    let s = i.redeem(code, client).unwrap();
+    assert_eq!(s.scope, scope);
+    assert!(s.expires_unix_ms.is_some());
+    assert!(matches!(i.redeem(code, client), Err(AlreadyUsed)));
+}
