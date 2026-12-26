@@ -122,7 +122,7 @@ pub fn listen_once(
         address,
         transport,
         DeviceId(bytes(&expected_device)?),
-        serde_json::from_str(&video).map_err(error)?,
+        StreamConfig::from_json(&video)?,
     )
 }
 pub fn connect(

@@ -1,7 +1,7 @@
 use super::*;
 use std::{
     io,
-    sync::mpsc::{sync_channel, Receiver, SyncSender},
+    sync::{Arc, Condvar, Mutex},
     time::Duration,
 };
 use windows_capture::{
@@ -12,7 +12,22 @@ use windows_capture::{
     settings::*,
     window::Window,
 };
-type Tx = SyncSender<(Instant, Pixels)>;
+#[derive(Default)]
+struct Latest {
+    frame: Mutex<Option<(Instant, Pixels)>>,
+    ready: Condvar,
+}
+impl Latest {
+    fn take(&self) -> io::Result<(Instant, Pixels)> {
+        let f = self.frame.lock().map_err(err)?;
+        let (mut f, _) = self
+            .ready
+            .wait_timeout_while(f, Duration::from_secs(2), |slot| slot.is_none())
+            .map_err(err)?;
+        f.take().ok_or_else(|| io::ErrorKind::TimedOut.into())
+    }
+}
+type Tx = Arc<Latest>;
 struct Handler(Tx);
 fn err(e: impl std::fmt::Display) -> io::Error {
     io::Error::other(e.to_string())
@@ -26,7 +41,7 @@ impl GraphicsCaptureApiHandler for Handler {
     fn on_frame_arrived(
         &mut self,
         frame: &mut windows_capture::frame::Frame,
-        control: InternalCaptureControl,
+        _: InternalCaptureControl,
     ) -> io::Result<()> {
         let start = Instant::now();
         let (width, height) = (frame.width(), frame.height());
@@ -36,26 +51,20 @@ impl GraphicsCaptureApiHandler for Handler {
             .map_err(err)?
             .as_nopadding_buffer(&mut scratch)
             .to_vec();
-        if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) = self.0.try_send((
+        *self.0.frame.lock().map_err(err)? = Some((
             start,
             Pixels {
                 width,
                 height,
                 bgra,
             },
-        )) {
-            control.stop()
-        }
+        ));
+        self.0.ready.notify_one();
         Ok(())
     }
 }
 enum Source {
-    Window(
-        CaptureControl<Handler, io::Error>,
-        Receiver<(Instant, Pixels)>,
-        Window,
-        u32,
-    ),
+    Window(CaptureControl<Handler, io::Error>, Tx, Window, u32),
     Screen(Box<DxgiDuplicationApi>),
 }
 #[derive(Default)]
@@ -75,7 +84,8 @@ impl Capture for Desktop {
                 if !window.is_valid() || pid == 0 {
                     return Err(io::ErrorKind::InvalidInput.into());
                 }
-                let (tx, rx) = sync_channel(1);
+                let rx = Arc::new(Latest::default());
+                let tx = rx.clone();
                 let settings = Settings::new(
                     window,
                     CursorCaptureSettings::Default,
@@ -110,7 +120,7 @@ impl Capture for Desktop {
                 if !window.is_valid() || window.process_id().map_err(err)? != *pid {
                     return Err(io::ErrorKind::PermissionDenied.into());
                 }
-                rx.recv_timeout(Duration::from_secs(2)).map_err(err)?
+                rx.take()?
             }
             Source::Screen(dxgi) => {
                 let start = Instant::now();

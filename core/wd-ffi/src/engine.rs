@@ -167,15 +167,59 @@ fn runtime() -> ResultOf<tokio::runtime::Runtime> {
         .build()
         .map_err(error)
 }
+pub struct StreamConfig {
+    pub profile: VideoProfile,
+    pub backend: wd_codec::Backend,
+    pub chroma: Chroma,
+    pub fallback: bool,
+}
+impl StreamConfig {
+    pub fn from_json(json: &str) -> ResultOf<Self> {
+        use wd_codec::Backend::*;
+        let value: serde_json::Value = serde_json::from_str(json).map_err(error)?;
+        let backend = match value
+            .get("backend")
+            .and_then(|b| b.as_str())
+            .unwrap_or("nvenc")
+        {
+            "nvenc" => Nvenc,
+            "amf" => Amf,
+            "qsv" => Qsv,
+            "vaapi" => VaApi,
+            "software" => Software,
+            _ => return Err("Unsupported encoder".into()),
+        };
+        let chroma = match value
+            .get("chroma")
+            .and_then(|b| b.as_str())
+            .unwrap_or("420")
+        {
+            "420" => Chroma::Yuv420,
+            "444" => Chroma::Yuv444,
+            _ => return Err("Unsupported chroma".into()),
+        };
+        let fallback = value
+            .get("software_fallback")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let profile: VideoProfile = serde_json::from_value(value).map_err(error)?;
+        profile.validate().map_err(error)?;
+        Ok(Self {
+            profile,
+            backend,
+            chroma,
+            fallback,
+        })
+    }
+}
 pub fn listen(
     addr: String,
     transport: String,
     expected: DeviceId,
-    profile: VideoProfile,
+    config: StreamConfig,
 ) -> ResultOf<String> {
     host(|_| Ok(()))?;
-    profile.validate().map_err(error)?;
-    let addr = addr.parse().map_err(error)?;
+    let addr: std::net::SocketAddr = addr.parse().map_err(error)?;
     let key = hex::encode(wd_crypto::random::<16>());
     let stop = Arc::new(AtomicBool::new(false));
     LISTENERS
@@ -184,38 +228,75 @@ pub fn listen(
         .insert(key.clone(), stop.clone());
     let (tx, rx) = std::sync::mpsc::channel();
     thread::spawn(move || {
-        let result=runtime().and_then(|rt|rt.block_on(async{
-            let(listener,certificate)=Listener::bind(addr,&transport).await.map_err(error)?;
-            let info=json!({"listener":key,"certificate":certificate.map(hex::encode)});
-            let _=tx.send(Ok(info.to_string()));
-            let accepted=tokio::time::timeout(Duration::from_secs(120),listener.accept());
+        let run = async {
+            let (listener, certificate) = Listener::bind(addr, &transport).await.map_err(error)?;
+            let info = json!({"listener":key,"address":listener.local_addr().map_err(error)?.to_string(),"certificate":certificate.map(hex::encode)});
+            if tx.send(Ok(info.to_string())).is_err() {
+                return Ok(());
+            }
+            let accepted = tokio::time::timeout(Duration::from_secs(120), listener.accept());
             tokio::pin!(accepted);
-            let(socket,remote)=loop{
-                tokio::select!{
+            let (socket, remote) = loop {
+                tokio::select! {
                     result=&mut accepted=>break result.map_err(error)?.map_err(error)?,
                     _=tokio::time::sleep(Duration::from_millis(100))=>if stop.load(Ordering::Acquire){return Ok(())}
                 }
             };
-            let connection=socket.connection();
-            let mut peer=wd_session::connect(socket,identity()?,expected,false,&Trust(SystemVault),|k|review(expected,k)).await.map_err(error)?;
-            let msg=tokio::time::timeout(Duration::from_secs(10),peer.read()).await.map_err(error)?.map_err(error)?;
-            if stop.load(Ordering::Acquire){return Ok(())}
-            let id=host(|h|{
-                let ip=remote.ip();
-                match msg{
-                    Message::Pin(pin)=>h.accept(&peer.keys,ip,Credential::Pin(&Zeroizing::new(pin))),
-                    Message::Invite(code)=>h.accept(&peer.keys,ip,Credential::Invite(code)),
-                    Message::Paired=>h.accept(&peer.keys,ip,Credential::Paired),
-                    Message::Resume(id)=>h.resume(id,&peer.keys).map(|_|id),
-                    _=>return Err("Authentication denied".into())
-                }.map_err(error)
+            let connection = socket.connection();
+            let mut peer = wd_session::connect(
+                socket,
+                identity()?,
+                expected,
+                false,
+                &Trust(SystemVault),
+                |k| review(expected, k),
+            )
+            .await
+            .map_err(error)?;
+            let msg = tokio::time::timeout(Duration::from_secs(10), peer.read())
+                .await
+                .map_err(error)?
+                .map_err(error)?;
+            if stop.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let id = host(|h| {
+                let trust = Trust(SystemVault);
+                if stop.load(Ordering::Acquire)
+                    || trust.pinned(expected).map_err(error)? != Some(peer.keys.fingerprint())
+                {
+                    return Err("Pin changed".into());
+                }
+                let ip = remote.ip();
+                match msg {
+                    Message::Pin(pin) => {
+                        h.accept(&peer.keys, ip, Credential::Pin(&Zeroizing::new(pin)))
+                    }
+                    Message::Invite(code) => h.accept(&peer.keys, ip, Credential::Invite(code)),
+                    Message::Paired => h.accept(&peer.keys, ip, Credential::Paired),
+                    Message::Resume(id) => h.resume(id, &peer.keys).map(|_| id),
+                    _ => return Err("Authentication denied".into()),
+                }
+                .map_err(error)
             })?;
             changed();
-            let mut network=NetworkStats::default();
-            let result=serve(id,&mut peer,profile,||connection.as_ref().map(|c|network.sample(c))).await;
-            let _=host(|h|{if result.is_err(){h.lost(id,Duration::from_secs(15))}else{h.terminate(id)}Ok(())});
-            changed();result
-        }));
+            let mut network = NetworkStats::default();
+            let result = serve(id, &mut peer, config, || {
+                connection.as_ref().map(|c| network.sample(c))
+            })
+            .await;
+            let _ = host(|h| {
+                if result.is_err() {
+                    h.lost(id, Duration::from_secs(15))
+                } else {
+                    h.terminate(id)
+                }
+                Ok(())
+            });
+            changed();
+            result
+        };
+        let result = runtime().and_then(|rt| rt.block_on(run));
         if let Err(e) = result {
             let _ = tx.send(Err(e.clone()));
             emit(json!({"listener":key,"error":e}))
@@ -229,8 +310,9 @@ pub fn listen(
 #[cfg(any(windows, target_os = "linux"))]
 fn capture(
     target: Target,
-    profile: VideoProfile,
+    config: &StreamConfig,
 ) -> ResultOf<wd_session::Pipeline<wd_capture::Desktop>> {
+    let profile = config.profile.clone();
     use wd_capture::Capture;
     use wd_codec::{Backend, Ffmpeg, VideoCodec};
     #[cfg(windows)]
@@ -243,9 +325,9 @@ fn capture(
     };
     source.start(target).map_err(error)?;
     let mut codec =
-        Ffmpeg::new(Backend::Software, profile.clone(), Chroma::Yuv420).map_err(error)?;
+        Ffmpeg::new(Backend::Software, profile.clone(), config.chroma).map_err(error)?;
     codec
-        .configure(Backend::Nvenc, profile.clone(), true)
+        .configure(config.backend, profile.clone(), config.fallback)
         .map_err(error)?;
     Ok(wd_session::Pipeline {
         source,
@@ -256,14 +338,20 @@ fn capture(
 async fn serve(
     id: SessionId,
     peer: &mut Peer<Socket>,
-    profile: VideoProfile,
+    config: StreamConfig,
     mut network: impl FnMut() -> Option<(u32, u32, u16)>,
 ) -> ResultOf<()> {
     let target = host(|h| Ok(h.current(id).map_err(error)?.scope.target.clone()))?;
     #[cfg(windows)]
+    let mut observed = None;
+    #[cfg(windows)]
     if let Target::Window(hwnd) | Target::Game(hwnd) = target {
         let sink = wd_input::WindowSink::open(hwnd).map_err(error)?;
         let title = sink.title().map_err(error)?;
+        observed = Some((
+            wd_input::WindowSink::open(hwnd).map_err(error)?,
+            title.clone(),
+        ));
         host(|h| {
             h.audit(id, wd_audit::Event::WindowTitle(title))
                 .map_err(error)?;
@@ -303,8 +391,16 @@ async fn serve(
         .map_err(error)?;
     #[cfg(any(windows, target_os = "linux"))]
     let mut pipeline: Option<wd_session::Pipeline<wd_capture::Desktop>> = None;
+    #[cfg(any(windows, target_os = "linux"))]
+    let mut next_frame = Instant::now();
     #[cfg(target_os = "android")]
-    let _ = (&profile, &mut network);
+    let _ = (
+        &config.profile,
+        config.backend,
+        config.chroma,
+        config.fallback,
+        &mut network,
+    );
     loop {
         let next = {
             let read = tokio::time::timeout(Duration::from_secs(15), peer.read());
@@ -364,14 +460,33 @@ async fn serve(
             Message::Ping(n) => peer.send(&Message::Pong(n)).await.map_err(error),
             #[cfg(any(windows, target_os = "linux"))]
             Message::NextFrame | Message::RequestIdr => {
+                #[cfg(windows)]
+                if let Some((window, previous)) = observed.as_mut() {
+                    let title = window.title().map_err(error)?;
+                    if title != *previous {
+                        host(|h| {
+                            h.audit(id, wd_audit::Event::WindowTitle(title.clone()))
+                                .map_err(error)
+                        })?;
+                        *previous = title;
+                    }
+                }
                 if pipeline.is_none() {
-                    pipeline = Some(capture(target.clone(), profile.clone())?)
+                    pipeline = Some(capture(target.clone(), &config)?)
                 }
                 let p = pipeline.as_mut().unwrap();
+                tokio::time::sleep_until(next_frame.into()).await;
+                host(|h| h.current(id).map(|_| ()).map_err(error))?;
+                next_frame =
+                    Instant::now() + Duration::from_secs_f64(1.0 / p.abr.profile().fps as f64);
                 let (frame, stats) = p.next_unit(network().unwrap_or_default()).map_err(error)?;
                 host(|h| h.current(id).map(|_| ()).map_err(error))?;
                 peer.send(&Message::Stats(stats)).await.map_err(error)?;
-                peer.video(&frame).await.map_err(error)
+                tokio::time::timeout(Duration::from_secs(5), peer.video(&frame))
+                    .await
+                    .map_err(error)?
+                    .map_err(error)?;
+                Ok(())
             }
             _ => Err("Denied".into()),
         };
@@ -392,53 +507,57 @@ pub fn dial(
     let cert = cert.map(hex::decode).transpose().map_err(error)?;
     let (tx, rx) = std::sync::mpsc::channel();
     thread::spawn(move || {
-        let res=runtime().and_then(|rt|rt.block_on(async{
-            let socket=tokio::time::timeout(Duration::from_secs(10),Socket::dial(addr,cert)).await.map_err(error)?.map_err(error)?;
-            let mut peer=wd_session::connect(socket,identity()?,expected,true,&Trust(SystemVault),|k|review(expected,k)).await.map_err(error)?;
-            peer.send(&login).await.map_err(error)?;
-            let Message::Accepted(id,target)=tokio::time::timeout(Duration::from_secs(10),peer.read()).await.map_err(error)?.map_err(error)?else{return Err("Access denied".into())};
-            let (sender,mut queue)=mpsc::channel(128);
-            CLIENTS.lock().map_err(error)?.insert(id,sender);
-            let session=hex::encode(id.0);
-            let _=tx.send(Ok(session.clone()));
-            emit(json!({"session":session,"target":target}));
-            let result=async{
-                let mut last_rtt=0u32;let mut jitter=0;
-                loop{
-                    let request=match tokio::time::timeout(Duration::from_secs(3),queue.recv()).await{
-                        Ok(Some(r))=>r,Ok(None)=>return Ok(()),Err(_)=>Request::Send(Message::Ping(wd_session::now_ms()))
-                    };
-                    let msg=match request{Request::Migrate(local)=>{
-                        if local.is_empty(){
-                            let bind=if addr.is_ipv4(){"0.0.0.0:0"}else{"[::]:0"};
-                            if peer.migrate(bind.parse().map_err(error)?).is_err(){continue}
-                        }else{peer.migrate(local.parse().map_err(error)?).map_err(error)?;}
-                        Message::RequestIdr
-                    },Request::Send(msg)=>msg};
-                    let start=Instant::now();
-                    peer.send(&msg).await.map_err(error)?;
-                    match msg{
-                        Message::Disconnect=>return Ok(()),
-                        Message::NextFrame|Message::RequestIdr=>{
-                            let Message::Stats(mut stats)=tokio::time::timeout(Duration::from_secs(10),peer.read()).await.map_err(error)?.map_err(error)?else{return Ok(())};
-                            let frame=tokio::time::timeout(Duration::from_secs(10),peer.frame()).await.map_err(error)?.map_err(error)?;
-                            if frame.sequence!=stats.frame{return Err("Frame mismatch".into())}
-                            if stats.rtt_us==0{stats.rtt_us=last_rtt;stats.jitter_us=jitter}
-                            let texture=RENDER.get().ok_or("Native renderer not registered")?(id,frame,&mut stats)?;
-                            emit(json!({"session":session,"texture":texture,"telemetry":stats,"ms":stats.milliseconds()}));
-                        }
-                        Message::Ping(n)=>{
-                            let Message::Pong(v)=tokio::time::timeout(Duration::from_secs(8),peer.read()).await.map_err(error)?.map_err(error)?else{return Ok(())};
-                            if n!=v{return Err("Heartbeat mismatch".into())}
-                            let rtt=wd_session::micros(start.elapsed());jitter=last_rtt.abs_diff(rtt);last_rtt=rtt;
-                        }
-                        _=>{}
-                    }
+        let run = async {
+            let socket = tokio::time::timeout(Duration::from_secs(10), Socket::dial(addr, cert))
+                .await
+                .map_err(error)?
+                .map_err(error)?;
+            let mut peer = wd_session::connect(
+                socket,
+                identity()?,
+                expected,
+                true,
+                &Trust(SystemVault),
+                |k| review(expected, k),
+            )
+            .await
+            .map_err(error)?;
+            let mut login = login;
+            let sent = peer.send(&login).await;
+            if let Message::Pin(secret) = &mut login {
+                use zeroize::Zeroize;
+                secret.zeroize()
+            }
+            sent.map_err(error)?;
+            let Message::Accepted(id, target) =
+                tokio::time::timeout(Duration::from_secs(10), peer.read())
+                    .await
+                    .map_err(error)?
+                    .map_err(error)?
+            else {
+                return Err("Access denied".into());
+            };
+            let (sender, mut queue) = mpsc::channel(128);
+            {
+                let mut clients = CLIENTS.lock().map_err(error)?;
+                if clients.contains_key(&id) {
+                    return Err("Session ID in use".into());
                 }
-            }.await;
+                clients.insert(id, sender);
+            }
+            let session = hex::encode(id.0);
+            if tx.send(Ok(session.clone())).is_err() {
+                CLIENTS.lock().map_err(error)?.remove(&id);
+                return Err("Connection cancelled".into());
+            }
+            emit(json!({"session":session,"target":target}));
+            let result = client_loop(&mut peer, &mut queue, id, addr).await;
+
             CLIENTS.lock().map_err(error)?.remove(&id);
-            emit(json!({"disconnected":session}));result
-        }));
+            emit(json!({"disconnected":session}));
+            result
+        };
+        let res = runtime().and_then(|rt| rt.block_on(run));
         if let Err(e) = res {
             let _ = tx.send(Err(e.clone()));
             emit(json!({"error":e}));
@@ -569,6 +688,99 @@ pub fn migrate_clients() {
     if let Ok(clients) = CLIENTS.lock() {
         for tx in clients.values() {
             let _ = tx.try_send(Request::Migrate(String::new()));
+        }
+    }
+}
+
+async fn client_loop(
+    peer: &mut Peer<Socket>,
+    queue: &mut mpsc::Receiver<Request>,
+    id: SessionId,
+    addr: std::net::SocketAddr,
+) -> ResultOf<()> {
+    let session = hex::encode(id.0);
+    let mut last_rtt = 0u32;
+    let mut jitter = 0;
+    let mut last_ping = None::<Instant>;
+    loop {
+        let request = if last_ping.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+            Request::Send(Message::Ping(wd_session::now_ms()))
+        } else {
+            match tokio::time::timeout(Duration::from_secs(3), queue.recv()).await {
+                Ok(Some(r)) => r,
+                Ok(None) => return Ok(()),
+                Err(_) => Request::Send(Message::Ping(wd_session::now_ms())),
+            }
+        };
+        let msg = match request {
+            Request::Migrate(local) => {
+                if local.is_empty() {
+                    let bind = if addr.is_ipv4() {
+                        "0.0.0.0:0"
+                    } else {
+                        "[::]:0"
+                    };
+                    if peer.migrate(bind.parse().map_err(error)?).is_err() {
+                        continue;
+                    }
+                } else {
+                    peer.migrate(local.parse().map_err(error)?).map_err(error)?;
+                }
+                Message::RequestIdr
+            }
+            Request::Send(msg) => msg,
+        };
+        let start = Instant::now();
+        peer.send(&msg).await.map_err(error)?;
+        match msg {
+            Message::Disconnect => return Ok(()),
+            Message::NextFrame | Message::RequestIdr => {
+                let Message::Stats(mut stats) =
+                    tokio::time::timeout(Duration::from_secs(10), peer.read())
+                        .await
+                        .map_err(error)?
+                        .map_err(error)?
+                else {
+                    return Ok(());
+                };
+                let frame = tokio::time::timeout(Duration::from_secs(10), peer.frame())
+                    .await
+                    .map_err(error)?
+                    .map_err(error)?;
+                if frame.sequence != stats.frame {
+                    return Err("Frame mismatch".into());
+                }
+                if stats.rtt_us == 0 {
+                    stats.rtt_us = last_rtt;
+                    stats.jitter_us = jitter
+                }
+                let texture =
+                    RENDER.get().ok_or("Native renderer not registered")?(id, frame, &mut stats)?;
+                emit(
+                    json!({"session":session,"texture":texture,"telemetry":stats,"ms":stats.milliseconds()}),
+                );
+            }
+            Message::Ping(n) => {
+                let Message::Pong(v) = tokio::time::timeout(Duration::from_secs(8), peer.read())
+                    .await
+                    .map_err(error)?
+                    .map_err(error)?
+                else {
+                    return Ok(());
+                };
+                if n != v {
+                    return Err("Heartbeat mismatch".into());
+                }
+                let rtt = wd_session::micros(start.elapsed());
+                jitter = if last_rtt == 0 {
+                    0
+                } else {
+                    last_rtt.abs_diff(rtt)
+                };
+                last_rtt = rtt;
+                last_ping = Some(Instant::now());
+            }
+            _ => {}
         }
     }
 }

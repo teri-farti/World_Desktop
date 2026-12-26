@@ -138,6 +138,11 @@ impl<V: Vault> LocalJournal for Journal<V> {
         if self.poisoned {
             return Err(invalid());
         }
+        if let Event::WindowTitle(title) = &mut record.event {
+            if let Some(i) = title.find(['?', '#']) {
+                title.truncate(i)
+            }
+        }
         if let Event::Site(site) = &mut record.event {
             let mut url = url::Url::parse(site).map_err(|_| invalid())?;
             if !matches!(url.scheme(), "http" | "https") {

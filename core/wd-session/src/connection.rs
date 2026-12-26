@@ -82,7 +82,7 @@ pub async fn connect<L: Link>(
 }
 impl<L: Link> Peer<L> {
     pub async fn send(&mut self, message: &Message) -> Result<(), Error> {
-        let bytes = encode(message).map_err(|_| Unauthorized)?;
+        let bytes = wd_crypto::Secret::new(encode(message).map_err(|_| Unauthorized)?);
         let data = self.keys.control.send(&bytes).map_err(|_| Unauthorized)?;
         self.link
             .send(Channel::ReliableControl, &data)
@@ -97,7 +97,7 @@ impl<L: Link> Peer<L> {
                     .control
                     .receive(&bytes)
                     .map_err(|_| Unauthorized)?;
-                decode(&data).map_err(|_| Unauthorized)
+                decode(&wd_crypto::Secret::new(data)).map_err(|_| Unauthorized)
             }
             _ => Err(Unauthorized),
         }
@@ -271,5 +271,107 @@ mod tests {
         assert!(host.resume(id, &server.keys).is_err());
         host.journal().verify(host.journal().head()).unwrap();
         assert_eq!(host.journal().count(), 3)
+    }
+
+    #[tokio::test]
+    async fn encrypted_quic_media_and_telemetry() {
+        use wd_capture::{Capture, Frame, Pixels};
+        use wd_codec::{Backend, Ffmpeg};
+        use wd_net::{Listener, Socket};
+        use wd_protocol::{Chroma, Codec, VideoProfile};
+        struct ColorBars;
+        impl Capture for ColorBars {
+            type Surface = Pixels;
+            type Error = io::Error;
+            fn start(&mut self, source: Target) -> io::Result<()> {
+                if source != Target::Window(7) {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                Ok(())
+            }
+            fn next_frame(&mut self) -> io::Result<Frame<Pixels>> {
+                let start = Instant::now();
+                let mut bgra = Vec::new();
+                for _ in 0..128 {
+                    for x in 0..128 {
+                        bgra.extend(if x < 64 {
+                            [0, 0, 255, 255]
+                        } else {
+                            [255, 0, 0, 255]
+                        })
+                    }
+                }
+                Ok(Frame {
+                    sequence: 13,
+                    start,
+                    ready: Instant::now(),
+                    surface: Pixels {
+                        width: 128,
+                        height: 128,
+                        bgra,
+                    },
+                })
+            }
+            fn stop(&mut self) {}
+        }
+        if std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let a = Identity::generate();
+        let b = Identity::generate();
+        let mut t = Trust(Store::default());
+        for d in [&a, &b] {
+            t.approve(d.id, None, d.public()).unwrap()
+        }
+        let (listener, certificate) = Listener::bind("127.0.0.1:0".parse().unwrap(), "quic")
+            .await
+            .unwrap();
+        let server = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            connect(socket, &b, a.id, false, &t, |_| {}).await.unwrap()
+        };
+        let client = async {
+            let socket = Socket::dial(listener.local_addr().unwrap(), certificate)
+                .await
+                .unwrap();
+            connect(socket, &a, b.id, true, &t, |_| {}).await.unwrap()
+        };
+        let (mut host, mut guest) = tokio::join!(server, client);
+        let profile = VideoProfile {
+            width: 128,
+            height: 128,
+            fps: 60,
+            codec: Codec::H264,
+            max_kbps: 2000,
+            adaptive: false,
+        };
+        let codec = || Ffmpeg::new(Backend::Software, profile.clone(), Chroma::Yuv420).unwrap();
+        let mut pipeline = Pipeline {
+            source: ColorBars,
+            codec: codec(),
+            abr: wd_net::Abr::new(profile.clone()).unwrap(),
+        };
+        pipeline.source.start(Target::Window(7)).unwrap();
+        let (unit, timing) = pipeline.next_unit((10000, 500, 0)).unwrap();
+        host.send(&Message::Stats(timing.clone())).await.unwrap();
+        host.video(&unit).await.unwrap();
+        let Message::Stats(mut observed) = guest.read().await.unwrap() else {
+            panic!()
+        };
+        assert_eq!(timing, observed);
+        let frame = guest.frame().await.unwrap();
+        let texture = present(&mut codec(), frame, &mut observed, |pix| {
+            assert!(pix.bgra[2] > 240 && pix.bgra[4 * 96] > 240);
+            Ok(77)
+        })
+        .unwrap();
+        assert_eq!(texture, 77);
+        assert_eq!(observed.frame, 13);
+        assert!(observed.decode_us > 0);
+        assert_eq!(observed.milliseconds()[2..4], [10., 0.5]);
     }
 }

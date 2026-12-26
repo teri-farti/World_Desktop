@@ -276,4 +276,23 @@ mod tests {
         ));
         assert_eq!(packet.sequence, 42);
     }
+
+    #[test]
+    fn reject_stale_session_wrong_version_and_trailing_bytes() {
+        let id = SessionId([1; 16]);
+        let mut p = Packet {
+            version: VERSION,
+            session: id,
+            sequence: 7,
+            body: Control::Disconnect,
+        };
+        let mut buf = encode(&p).unwrap();
+        assert!(decode_control(&buf, id, 7).is_ok());
+        assert!(decode_control(&buf, id, 8).is_err());
+        assert!(decode_control(&buf, SessionId([2; 16]), 7).is_err());
+        buf.push(0);
+        assert!(decode_control(&buf, id, 7).is_err());
+        p.version += 1;
+        assert!(decode_control(&encode(&p).unwrap(), id, 7).is_err());
+    }
 }

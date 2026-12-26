@@ -216,6 +216,13 @@ pub enum Listener {
     Quic(quinn::Endpoint),
 }
 impl Listener {
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        match self {
+            Self::Tcp(t) => t.local_addr(),
+            Self::Usb(u) => u.listener.local_addr(),
+            Self::Quic(ep) => ep.local_addr(),
+        }
+    }
     pub async fn bind(addr: SocketAddr, kind: &str) -> io::Result<(Self, Option<Vec<u8>>)> {
         match kind {
             "usb" if addr.ip().is_loopback() => {

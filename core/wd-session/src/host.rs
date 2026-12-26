@@ -248,7 +248,9 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
                 fingerprint: l.fp,
                 controlling: l.controlling,
                 suspended: l.resume_until.is_some(),
-                microphone: l.controlling && l.session.scope.permissions.microphone,
+                microphone: l.resume_until.is_none()
+                    && l.controlling
+                    && l.session.scope.permissions.microphone,
             })
             .collect()
     }
@@ -485,6 +487,19 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
             || !name
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        {
+            return Err(Unauthorized);
+        }
+        let base = name
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        if matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || ["COM", "LPT"].iter().any(|prefix| {
+                base.strip_prefix(prefix)
+                    .is_some_and(|s| s.len() == 1 && s.as_bytes()[0].is_ascii_digit())
+            })
         {
             return Err(Unauthorized);
         }
