@@ -24,6 +24,7 @@ pub fn bytes<const N: usize>(s: &str) -> ResultOf<[u8; N]> {
     Ok(b)
 }
 pub type Manager = Host<Box<dyn wd_input::GamepadBackend>, wd_audit::Journal<SystemVault>>;
+static INBOX: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 static HOST: Mutex<Option<Manager>> = Mutex::new(None);
 pub static TRUST: Mutex<Trust<SystemVault>> = Mutex::new(Trust(SystemVault));
 pub static DEVICE: OnceLock<Identity> = OnceLock::new();
@@ -60,7 +61,12 @@ pub fn start(path: String, pin: String) -> ResultOf<()> {
     if service.is_some() {
         return Err("Already running".into());
     }
-    let journal = wd_audit::Journal::open(path, SystemVault).map_err(error)?;
+    let path = std::path::PathBuf::from(path);
+    if !path.is_absolute() {
+        return Err("Use an owner-private absolute audit path".into());
+    }
+    let journal = wd_audit::Journal::open(&path, SystemVault).map_err(error)?;
+    *INBOX.lock().map_err(error)? = path.parent().map(|p| p.join("inbox"));
     let pin = HostPin::new(pin.as_bytes()).map_err(error)?;
     let pads = backend()?;
     *service = Some(Host::new(id, pin, pads, journal));
@@ -82,6 +88,12 @@ pub fn start(path: String, pin: String) -> ResultOf<()> {
 fn backend() -> ResultOf<Box<dyn wd_input::GamepadBackend>> {
     #[cfg(windows)]
     {
+        if let Some(path) = std::env::var_os("WD_VIGEM_CLIENT") {
+            // Host configuration must point to an approved ViGEmClient DLL.
+            return Ok(Box::new(
+                unsafe { wd_input::DualShock::open(std::path::Path::new(&path)) }.map_err(error)?,
+            ));
+        }
         Ok(Box::<wd_input::ViGEmBus>::default())
     }
     #[cfg(target_os = "linux")]
@@ -225,6 +237,10 @@ fn capture(
     let mut source = wd_capture::Desktop::default();
     #[cfg(target_os = "linux")]
     let mut source = wd_capture::Desktop::new(profile.clone()).map_err(error)?;
+    let target = match target {
+        Target::VirtualDisplay(id) => Target::VirtualDisplay(display_source(id)?),
+        other => other,
+    };
     source.start(target).map_err(error)?;
     let mut codec =
         Ffmpeg::new(Backend::Software, profile.clone(), Chroma::Yuv420).map_err(error)?;
@@ -261,6 +277,27 @@ async fn serve(
             .map_err(error)
         })?;
     }
+    #[cfg(windows)]
+    if let Target::VirtualDisplay(display) = target {
+        let enable = host(|h| {
+            let s = h.current(id).map_err(error)?;
+            Ok(s.tier == Tier::OwnDevice && s.scope.permissions.stylus)
+        })?;
+        if enable {
+            let sink =
+                wd_input::TabletSink::new(display, display_source(display)?).map_err(error)?;
+            host(|h| {
+                h.bind(
+                    id,
+                    Box::new(wd_input::Routed {
+                        sink,
+                        guard: Default::default(),
+                    }),
+                )
+                .map_err(error)
+            })?;
+        }
+    }
     peer.send(&Message::Accepted(id, target.clone()))
         .await
         .map_err(error)?;
@@ -290,6 +327,34 @@ async fn serve(
                 h.observe(id, &mark).map_err(error)?;
                 emit(json!({"session":hex::encode(id.0),"overlay":mark}));
                 Ok(())
+            }),
+            Message::File { name, data, drag } => host(|h| {
+                let parent = INBOX
+                    .lock()
+                    .map_err(error)?
+                    .clone()
+                    .ok_or("No file inbox")?;
+                let dir = parent.join(hex::encode(id.0));
+                if !h.current(id).map_err(error)?.scope.permissions.files {
+                    return Err("Files denied".into());
+                }
+                for p in [&parent, &dir] {
+                    if !p.exists() {
+                        std::fs::create_dir(p).map_err(error)?
+                    }
+                    let meta = p.symlink_metadata().map_err(error)?;
+                    if !meta.is_dir() || meta.is_symlink() {
+                        return Err("Insecure inbox".into());
+                    }
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::fs::MetadataExt;
+                        if meta.file_attributes() & 0x400 != 0 {
+                            return Err("Reparse point denied".into());
+                        }
+                    }
+                }
+                h.file(id, &dir, &name, &data, drag).map_err(error)
             }),
             Message::Clipboard { image, data } => host(|h| {
                 h.clipboard(id, image, Some(data))
@@ -343,7 +408,13 @@ pub fn dial(
                     let request=match tokio::time::timeout(Duration::from_secs(3),queue.recv()).await{
                         Ok(Some(r))=>r,Ok(None)=>return Ok(()),Err(_)=>Request::Send(Message::Ping(wd_session::now_ms()))
                     };
-                    let msg=match request{Request::Migrate(local)=>{peer.migrate(local.parse().map_err(error)?).map_err(error)?;Message::RequestIdr},Request::Send(msg)=>msg};
+                    let msg=match request{Request::Migrate(local)=>{
+                        if local.is_empty(){
+                            let bind=if addr.is_ipv4(){"0.0.0.0:0"}else{"[::]:0"};
+                            if peer.migrate(bind.parse().map_err(error)?).is_err(){continue}
+                        }else{peer.migrate(local.parse().map_err(error)?).map_err(error)?;}
+                        Message::RequestIdr
+                    },Request::Send(msg)=>msg};
                     let start=Instant::now();
                     peer.send(&msg).await.map_err(error)?;
                     match msg{
@@ -392,6 +463,15 @@ mod seats {
                 p,
             )
             .map_err(error)
+    }
+    pub fn configure_display(id: u64, link: TabletLink, pen: bool) -> ResultOf<()> {
+        WS.lock()
+            .map_err(error)?
+            .tablet(id, link, pen)
+            .map_err(error)
+    }
+    pub fn display_source(id: u64) -> ResultOf<u64> {
+        WS.lock().map_err(error)?.source(id).map_err(error)
     }
     pub fn remove_display(id: u64) -> ResultOf<()> {
         WS.lock().map_err(error)?.remove(id).map_err(error)
@@ -445,3 +525,50 @@ mod seats {
 }
 #[cfg(any(windows, target_os = "linux"))]
 pub use seats::*;
+#[cfg(windows)]
+pub fn list_sources() -> ResultOf<String> {
+    Ok(json!({"windows":wd_capture::windows::windows().map_err(error)?,"monitors":wd_capture::windows::monitors().map_err(error)?}).to_string())
+}
+#[cfg(target_os = "linux")]
+pub fn list_sources() -> ResultOf<String> {
+    let out = std::process::Command::new("pw-dump")
+        .output()
+        .map_err(error)?;
+    if !out.status.success() {
+        return Err("PipeWire unavailable".into());
+    }
+    let nodes: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).map_err(error)?;
+    let sources: Vec<_> = nodes
+        .into_iter()
+        .filter(|v| v["info"]["props"]["media.class"] == "Video/Source")
+        .map(|v| json!([v["id"], v["info"]["props"]["node.name"]]))
+        .collect();
+    Ok(json!({"monitors":sources}).to_string())
+}
+// The generated ABI is shared by all clients. Host operations require a desktop OS.
+#[cfg(target_os = "android")]
+macro_rules! desktop_only {
+    ($($name:ident($($arg:ident:$ty:ty),*) -> $result:ty;)+)=>{
+        $(pub fn $name($($arg:$ty),*)->ResultOf<$result>{
+            Err("This operation requires a desktop host".into())
+        })+
+    }
+}
+#[cfg(target_os = "android")]
+desktop_only! {
+    display(_profile:VideoProfile)->u64;
+    remove_display(_id:u64)->();
+    seat(_display:u64,_uid:u32)->String;
+    launch(_seat:WorkspaceId,_app:String)->();
+    transfer(_from:u64,_to:u64,_restore:bool)->();
+    configure_display(_id:u64,_link:TabletLink,_pen:bool)->();
+    list_sources()->String;
+}
+#[cfg(target_os = "android")]
+pub fn migrate_clients() {
+    if let Ok(clients) = CLIENTS.lock() {
+        for tx in clients.values() {
+            let _ = tx.try_send(Request::Migrate(String::new()));
+        }
+    }
+}

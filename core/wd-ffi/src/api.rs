@@ -243,27 +243,109 @@ pub fn audio_config(session_id: String, profile: String) -> Result<(), String> {
         Ok(())
     })
 }
-#[cfg(any(windows, target_os = "linux"))]
 pub fn create_display(video: String) -> Result<u64, String> {
     display(serde_json::from_str(&video).map_err(error)?)
 }
-#[cfg(any(windows, target_os = "linux"))]
 pub fn destroy_display(id: u64) -> Result<(), String> {
     remove_display(id)
 }
-#[cfg(any(windows, target_os = "linux"))]
 pub fn create_seat(display_id: u64, uid: u32) -> Result<String, String> {
     seat(display_id, uid)
 }
-#[cfg(any(windows, target_os = "linux"))]
 pub fn launch_app(seat_id: String, path: String) -> Result<(), String> {
     launch(WorkspaceId(bytes(&seat_id)?), path)
 }
-#[cfg(any(windows, target_os = "linux"))]
 pub fn move_window(from: u64, to: u64) -> Result<(), String> {
     transfer(from, to, false)
 }
-#[cfg(any(windows, target_os = "linux"))]
 pub fn restore_window() -> Result<(), String> {
     transfer(0, 0, true)
+}
+/// Both endpoints supply the route pair, and the receiving LAN agent must
+/// separately authorize a MAC and a pinned peer with wake permission.
+pub fn exchange_signal(
+    url: String,
+    routing: Vec<String>,
+    peer: String,
+    initiator: bool,
+    payload: String,
+    allowed_mac: Option<String>,
+) -> Result<String, String> {
+    use wd_session::relay::{Rendezvous, Routes};
+    let mailbox = wd_net::Mailbox::new(&url).map_err(error)?;
+    let [route, reader, remote] = routing.as_slice() else {
+        return Err("Expected inbox, reader and remote".into());
+    };
+    let routes = Routes {
+        inbox: RouteToken(bytes(route)?),
+        read: RouteToken(bytes(reader)?),
+        remote: RouteToken(bytes(remote)?),
+    };
+    let r = Rendezvous::new(&mailbox, routes);
+    let mut keys = r
+        .pair(
+            identity()?,
+            DeviceId(bytes(&peer)?),
+            initiator,
+            &wd_crypto::Trust(wd_crypto::SystemVault),
+        )
+        .map_err(error)?;
+    let outgoing: Signal = serde_json::from_str(&payload).map_err(error)?;
+    r.send(&mut keys, outgoing).map_err(error)?;
+    let received = r.read(&mut keys).map_err(error)?;
+    if matches!(received, Signal::Wake(_)) {
+        let permitted = bytes(&allowed_mac.ok_or("Wake disabled")?.replace([':', '-'], ""))?;
+        host(|h| {
+            use wd_session::{Credential, SessionManager};
+            let id = h
+                .accept(
+                    &keys,
+                    std::net::Ipv4Addr::LOCALHOST.into(),
+                    Credential::Paired,
+                )
+                .map_err(error)?;
+            let result = h.wake(id, received.clone(), permitted).map_err(error);
+            h.terminate(id);
+            result
+        })?;
+    }
+    serde_json::to_string(&received).map_err(error)
+}
+pub fn send_file(
+    session_id: String,
+    name: String,
+    data: Vec<u8>,
+    drag: bool,
+) -> Result<(), String> {
+    if data.len() > 64000 || name.len() > 180 {
+        return Err("File exceeds one control frame".into());
+    }
+    send(
+        SessionId(bytes(&session_id)?),
+        Message::File { name, data, drag },
+    )
+}
+pub fn configure_tablet(display_id: u64, transport: String, pen: bool) -> Result<(), String> {
+    let link = match transport.as_str() {
+        "usb" => TabletLink::UsbAdbReverse,
+        "bluetooth-pan" => TabletLink::Bluetooth,
+        "lan" => TabletLink::Lan,
+        "internet" => TabletLink::Internet,
+        _ => return Err("Unknown transport".into()),
+    };
+    configure_display(display_id, link, pen)
+}
+pub fn display_targets() -> Result<String, String> {
+    list_sources()
+}
+pub fn run_diagnostics(stun: Option<String>) -> Vec<String> {
+    wd_doctor::diagnostics(stun)
+}
+pub fn forget_peer(device_id: String) -> Result<(), String> {
+    host(|h| {
+        h.remove(DeviceId(bytes(&device_id)?));
+        Ok(())
+    })?;
+    changed();
+    Ok(())
 }

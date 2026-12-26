@@ -7,3 +7,4 @@ deps_check: false
 dart_fix: false
 rust_features:
   - bridge
+add_mod_to_lib: false

@@ -156,3 +156,52 @@ Future<void> moveWindow({required BigInt from, required BigInt to}) =>
     RustLib.instance.api.crateApiMoveWindow(from: from, to: to);
 
 Future<void> restoreWindow() => RustLib.instance.api.crateApiRestoreWindow();
+
+/// Both endpoints supply the route pair, and the receiving LAN agent must
+/// separately authorize a MAC and a pinned peer with wake permission.
+Future<String> exchangeSignal({
+  required String url,
+  required List<String> routing,
+  required String peer,
+  required bool initiator,
+  required String payload,
+  String? allowedMac,
+}) => RustLib.instance.api.crateApiExchangeSignal(
+  url: url,
+  routing: routing,
+  peer: peer,
+  initiator: initiator,
+  payload: payload,
+  allowedMac: allowedMac,
+);
+
+Future<void> sendFile({
+  required String sessionId,
+  required String name,
+  required List<int> data,
+  required bool drag,
+}) => RustLib.instance.api.crateApiSendFile(
+  sessionId: sessionId,
+  name: name,
+  data: data,
+  drag: drag,
+);
+
+Future<void> configureTablet({
+  required BigInt displayId,
+  required String transport,
+  required bool pen,
+}) => RustLib.instance.api.crateApiConfigureTablet(
+  displayId: displayId,
+  transport: transport,
+  pen: pen,
+);
+
+Future<String> displayTargets() =>
+    RustLib.instance.api.crateApiDisplayTargets();
+
+Future<List<String>> runDiagnostics({String? stun}) =>
+    RustLib.instance.api.crateApiRunDiagnostics(stun: stun);
+
+Future<void> forgetPeer({required String deviceId}) =>
+    RustLib.instance.api.crateApiForgetPeer(deviceId: deviceId);

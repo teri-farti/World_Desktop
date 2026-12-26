@@ -1,0 +1,20 @@
+import 'dart:io';
+
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:world_desktop/core/ffi/generated/api.dart' as api;
+import 'package:world_desktop/core/ffi/generated/frb_generated.dart';
+
+void main() {
+  final library = Platform.environment['WD_FFI_LIBRARY'];
+  test('native bridge checks version and rejects malformed IDs', () async {
+    await RustLib.init(externalLibrary: ExternalLibrary.open(library!));
+    addTearDown(RustLib.dispose);
+    expect(api.protocolVersion(), 1);
+    await expectLater(
+      api.disconnect(sessionId: 'invalid'),
+      throwsA(isA<String>()),
+    );
+    await expectLater(api.indicators(), throwsA(isA<String>()));
+  }, skip: library == null);
+}

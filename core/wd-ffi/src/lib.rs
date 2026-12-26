@@ -21,3 +21,5 @@ pub trait HostApi {
 pub fn install_renderer(renderer: engine::Render) -> bool {
     engine::RENDER.set(renderer).is_ok()
 }
+#[cfg(target_os = "android")]
+mod android;

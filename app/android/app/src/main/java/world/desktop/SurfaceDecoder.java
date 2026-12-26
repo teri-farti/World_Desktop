@@ -7,7 +7,15 @@ import java.nio.ByteBuffer;
 import java.io.IOException;
 
 public final class SurfaceDecoder implements AutoCloseable {
+    static { System.loadLibrary("wd_ffi"); }
     private final MediaCodec decoder;
+    private native boolean bind(String session, long texture);
+    private String session;
+    public synchronized void attach(String id, long texture) {
+        if (session != null || texture < 0 || !bind(id,texture))
+            throw new IllegalStateException("Could not register Surface");
+        session = id;
+    }
     private final MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
     private final Runnable requestIdr;
     public SurfaceDecoder(String mime,int w,int h,Surface surface,Runnable onResume) throws IOException {
@@ -54,6 +62,7 @@ public final class SurfaceDecoder implements AutoCloseable {
         requestIdr.run();
     }
     @Override public synchronized void close() {
+        if (session != null) bind(session,-1);
         try { decoder.stop(); } finally { decoder.release(); }
     }
 }
