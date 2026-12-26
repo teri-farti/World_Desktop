@@ -1,11 +1,22 @@
 use super::*;
-use std::{io, path::Path, process::Command};
+use std::{
+    io::{self, Write},
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::mpsc::{sync_channel, SyncSender},
+};
+use wd_capture::linux::SeatFeed;
+use wd_input::{Error, Input, SeatSink};
+use wd_protocol::Target;
 pub struct Native {
     name: String,
     p: VideoProfile,
     backend: DisplayBackend,
     uid: Option<u32>,
-    running: bool,
+    gid: Option<u32>,
+    child: Option<Child>,
+    feed: Option<SeatFeed>,
+    writer: Option<SyncSender<String>>,
 }
 fn checked(cmd: &mut Command) -> io::Result<()> {
     if cmd.status()?.success() {
@@ -24,7 +35,10 @@ impl Native {
             p,
             backend,
             uid: None,
-            running: false,
+            gid: None,
+            child: None,
+            feed: None,
+            writer: None,
         })
     }
     pub fn source(&self) -> io::Result<u64> {
@@ -47,7 +61,16 @@ impl Native {
         let passwd = String::from_utf8_lossy(&entry.stdout);
         let user = passwd.split(':').next().unwrap_or_default();
         let owner = Command::new("id").arg("-u").output()?;
-        if uid == 0
+        let gid = passwd
+            .split(':')
+            .nth(3)
+            .and_then(|n| n.parse::<u32>().ok())
+            .filter(|g| *g != 0)
+            .ok_or(io::ErrorKind::PermissionDenied)?;
+        let groups = Command::new("id").args(["-G", user]).output()?;
+        if !groups.status.success()
+            || String::from_utf8_lossy(&groups.stdout).trim() != gid.to_string()
+            || uid == 0
             || !entry.status.success()
             || !owner.status.success()
             || String::from_utf8_lossy(&owner.stdout).trim() == uid.to_string()
@@ -57,6 +80,7 @@ impl Native {
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
+        self.gid = Some(gid);
         self.uid = Some(uid);
         Ok(())
     }
@@ -65,6 +89,11 @@ impl Native {
         let mut cmd = Command::new("systemd-run");
         cmd.args([
             "--collect",
+            "--quiet",
+            "--pipe",
+            "--wait",
+            "--gid",
+            &self.gid.ok_or(io::ErrorKind::PermissionDenied)?.to_string(),
             "--service-type=exec",
             "--slice=worlddesktop.slice",
             "--unit",
@@ -74,6 +103,9 @@ impl Native {
         ]);
         for property in [
             "PrivateUsers=yes",
+            "TimeoutStopSec=5s",
+            "TasksMax=256",
+            "MemoryMax=4G",
             "PrivateTmp=yes",
             "PrivateNetwork=yes",
             "PrivateDevices=yes",
@@ -99,50 +131,87 @@ impl Native {
             "--setenv=LIBGL_ALWAYS_SOFTWARE=1".into(),
         ]);
         let p = &self.p;
-        if self.backend == DisplayBackend::Gamescope {
-            cmd.args([
-                "--",
-                "/usr/bin/gamescope",
-                "--backend",
-                "headless",
-                "-W",
-                &p.width.to_string(),
-                "-H",
-                &p.height.to_string(),
-                "-r",
-                &p.fps.to_string(),
-                "--",
-            ])
-            .arg(app);
+        let backend = if self.backend == DisplayBackend::Gamescope {
+            "gamescope"
         } else {
-            cmd.args([
-                "--",
-                "/usr/bin/weston",
-                "--backend=headless-backend.so",
-                "--use-pixman",
-                &format!("--width={}", p.width),
-                &format!("--height={}", p.height),
-                "--no-config",
-                "--idle-time=0",
-                "--",
-            ])
-            .arg(app);
-        }
+            "weston"
+        };
+        cmd.args([
+            "--",
+            "/usr/bin/python3",
+            "-I",
+            "-u",
+            "-c",
+            include_str!("../../../drivers/linux-seat/broker.py"),
+            backend,
+            &p.width.to_string(),
+            &p.height.to_string(),
+            &p.fps.to_string(),
+            include_str!("../../../drivers/linux-seat/worker.py"),
+        ])
+        .arg(app)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
         Ok(cmd)
     }
+    pub(super) fn uid(&self) -> Option<u32> {
+        self.uid
+    }
+    pub(super) fn channel(&self, seat: WorkspaceId) -> io::Result<(SeatFeed, GuestSink)> {
+        let feed = self
+            .feed
+            .as_ref()
+            .filter(|f| f.live())
+            .ok_or(io::ErrorKind::NotConnected)?
+            .clone();
+        let writer = self.writer.clone().ok_or(io::ErrorKind::NotConnected)?;
+        Ok((feed.clone(), GuestSink { seat, feed, writer }))
+    }
     pub fn launch(&mut self, app: &Path) -> io::Result<()> {
-        if self.running {
+        if self.child.is_some() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        checked(&mut self.command(app)?)?;
-        self.running = true;
-        Ok(())
+        let mut child = self.command(app)?.spawn()?;
+        let mut input = child.stdin.take().expect("piped stdin");
+        let out = child.stdout.take().expect("piped stdout");
+        self.child = Some(child);
+        let init = (|| {
+            let feed = SeatFeed::from_reader(out, &self.p)?;
+            let (tx, rx) = sync_channel::<String>(256);
+            std::thread::Builder::new()
+                .name("seat-input".into())
+                .spawn(move || {
+                    for event in rx {
+                        if input.write_all(event.as_bytes()).is_err() {
+                            break;
+                        }
+                    }
+                })?;
+            self.writer = Some(tx);
+            feed.wait_ready()?;
+            self.feed = Some(feed);
+            Ok(())
+        })();
+        if init.is_err() {
+            let _ = self.stop();
+        }
+        init
     }
     pub fn stop(&mut self) -> io::Result<()> {
-        if self.running {
-            checked(Command::new("systemctl").args(["stop", &self.name]))?;
-            self.running = false
+        self.writer = None;
+        self.feed = None;
+        if let Some(child) = self.child.as_mut() {
+            if child.try_wait()?.is_none() {
+                if let Err(e) = checked(Command::new("systemctl").args(["stop", &self.name])) {
+                    if child.try_wait()?.is_none() {
+                        return Err(e);
+                    }
+                }
+            }
+            child.wait()?;
         }
+        self.child = None;
         Ok(())
     }
     pub fn move_window(&mut self, _: u64) -> io::Result<()> {
@@ -153,4 +222,63 @@ impl Drop for Native {
     fn drop(&mut self) {
         let _ = self.stop();
     }
+}
+pub struct GuestSink {
+    seat: WorkspaceId,
+    feed: SeatFeed,
+    writer: SyncSender<String>,
+}
+
+// PC set 1 to evdev. The Xorg evdev keymap starts at X keycode 8.
+fn xkey(scan: u16) -> Result<u16, Error> {
+    let code = match scan {
+        1..=0x53 | 0x56..=0x58 => scan,
+        0x11c => 96,
+        0x11d => 97,
+        0x135 => 98,
+        0x137 => 99,
+        0x138 => 100,
+        0x147 => 102,
+        0x148 => 103,
+        0x149 => 104,
+        0x14b => 105,
+        0x14d => 106,
+        0x14f => 107,
+        0x150 => 108,
+        0x151 => 109,
+        0x152 => 110,
+        0x153 => 111,
+        0x15b => 125,
+        0x15c => 126,
+        0x15d => 127,
+        _ => return Err(Error::Denied),
+    };
+    Ok(code + 8)
+}
+impl SeatSink for GuestSink {
+    fn focused(&self, target: &Target) -> bool {
+        matches!(target,Target::Workspace(id) if *id==self.seat) && self.feed.live()
+    }
+    fn emit(&mut self, event: Input) -> Result<(), Error> {
+        if !self.feed.live() {
+            return Err(Error::Disconnected);
+        }
+        let record = match event {
+            Input::Key { scan, down } => format!("K {} {}\n", xkey(scan)?, u8::from(down)),
+            Input::Mouse { dx, dy, buttons } if buttons & !31 == 0 => {
+                format!("M {dx} {dy} {buttons}\n")
+            }
+            _ => return Err(Error::Denied),
+        };
+        self.writer
+            .try_send(record)
+            .map_err(|_| Error::Disconnected)
+    }
+}
+#[test]
+fn guest_keycodes() {
+    assert_eq!(xkey(0x1e), Ok(38));
+    assert_eq!(xkey(0x11d), Ok(105));
+    assert_eq!(xkey(0x153), Ok(119));
+    assert_eq!(xkey(0xffff), Err(Error::Denied));
 }

@@ -40,7 +40,7 @@ pub use windows::{Native, WindowTransfer};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::Native;
+pub use linux::{GuestSink, Native};
 
 #[cfg(any(windows, target_os = "linux"))]
 mod seats {
@@ -61,6 +61,18 @@ mod seats {
         io::ErrorKind::PermissionDenied.into()
     }
     impl Workspaces {
+        #[cfg(target_os = "linux")]
+        pub fn channel(
+            &self,
+            id: WorkspaceId,
+        ) -> io::Result<(wd_capture::linux::SeatFeed, GuestSink)> {
+            self.displays
+                .values()
+                .find(|d| d.seat == Some(id))
+                .ok_or_else(denied)?
+                .native
+                .channel(id)
+        }
         pub fn approve(&mut self, app: PathBuf) -> io::Result<u64> {
             if !app.is_absolute() || !app.is_file() {
                 return Err(denied());
@@ -101,6 +113,12 @@ mod seats {
             Ok(id)
         }
         fn create_isolated(&mut self, display: u64, sandbox: GuestSandbox) -> io::Result<Seat> {
+            #[cfg(target_os = "linux")]
+            if let GuestSandbox::LinuxNamespace { uid, .. } = &sandbox {
+                if self.displays.values().any(|d| d.native.uid() == Some(*uid)) {
+                    return Err(io::ErrorKind::AlreadyExists.into());
+                }
+            }
             let d = self.displays.get_mut(&display).ok_or_else(denied)?;
             if d.seat.is_some() || d.tablet.is_some() {
                 return Err(denied());

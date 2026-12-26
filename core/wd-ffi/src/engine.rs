@@ -323,6 +323,20 @@ fn capture(
         Target::VirtualDisplay(id) => Target::VirtualDisplay(display_source(id)?),
         other => other,
     };
+    #[cfg(target_os = "linux")]
+    if let Target::Workspace(id) = target {
+        source.attach(
+            seats::WS
+                .lock()
+                .map_err(error)?
+                .channel(id)
+                .map_err(error)?
+                .0,
+        );
+    } else {
+        source.start(target).map_err(error)?;
+    }
+    #[cfg(windows)]
     source.start(target).map_err(error)?;
     let mut codec =
         Ffmpeg::new(Backend::Software, profile.clone(), config.chroma).map_err(error)?;
@@ -385,6 +399,24 @@ async fn serve(
                 .map_err(error)
             })?;
         }
+    }
+    #[cfg(target_os = "linux")]
+    if let Target::Workspace(seat) = target {
+        let (_, sink) = seats::WS
+            .lock()
+            .map_err(error)?
+            .channel(seat)
+            .map_err(error)?;
+        host(|h| {
+            h.bind(
+                id,
+                Box::new(wd_input::Routed {
+                    sink,
+                    guard: Default::default(),
+                }),
+            )
+            .map_err(error)
+        })?;
     }
     peer.send(&Message::Accepted(id, target.clone()))
         .await
@@ -569,7 +601,7 @@ pub fn dial(
 mod seats {
     use super::*;
     use wd_workspace::{DisplayBackend, GuestSandbox, WorkspaceManager, Workspaces};
-    static WS: LazyLock<Mutex<Workspaces>> = LazyLock::new(Default::default);
+    pub(super) static WS: LazyLock<Mutex<Workspaces>> = LazyLock::new(Default::default);
     pub fn display(p: VideoProfile) -> ResultOf<u64> {
         WS.lock()
             .map_err(error)?
