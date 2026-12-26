@@ -177,7 +177,20 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
         {
             return Err(Unauthorized);
         }
-        self.guest = scope;
+        if self.guest != scope {
+            // A PIN grant is bound to the old scope, including during grace.
+            // One-time invitations have an independent revocation handle.
+            let ids: Vec<_> = self
+                .links
+                .iter()
+                .filter(|(_, l)| l.session.tier == Tier::GuestById && l.invite.is_none())
+                .map(|(&id, _)| id)
+                .collect();
+            for id in ids {
+                self.terminate(id)
+            }
+            self.guest = scope;
+        }
         Ok(())
     }
     pub fn invite(&mut self, scope: Scope, ttl: Duration) -> Result<InviteId, Error> {
@@ -214,8 +227,9 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
             other => {
                 let (tier, scope) = match other {
                     Credential::Pin(pin) => {
+                        let grant = self.guest.clone().ok_or(Unauthorized)?;
                         self.pin.verify(ip, client, pin).map_err(|_| Unauthorized)?;
-                        (Tier::GuestById, self.guest.clone().ok_or(Unauthorized)?)
+                        (Tier::GuestById, grant)
                     }
                     Credential::Paired => {
                         let (key, tier, scope) = self.peers.get(&client).ok_or(Unauthorized)?;

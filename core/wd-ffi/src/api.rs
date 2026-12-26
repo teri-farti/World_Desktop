@@ -129,7 +129,9 @@ pub fn set_pin_scope(scope: Option<String>) -> Result<(), String> {
                 .map_err(error)?,
         )
         .map_err(error)
-    })
+    })?;
+    changed();
+    Ok(())
 }
 pub fn invite(scope: String, ttl_seconds: u32) -> Result<String, String> {
     host(|h| {

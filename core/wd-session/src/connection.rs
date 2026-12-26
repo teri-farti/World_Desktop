@@ -373,6 +373,14 @@ mod tests {
             .read_for_host(|u| host.permit_upload(id, u).is_ok())
             .await
             .is_err());
+        host.allow_pin(Some(scope.clone())).unwrap();
+        let pin_session = host
+            .accept(&server.keys, addr.ip(), Credential::Pin(b"123456"))
+            .unwrap();
+        host.lost(pin_session, Duration::from_secs(15));
+        host.allow_pin(None).unwrap();
+        assert_eq!(host.resume(pin_session, &server.keys), Err(Unauthorized));
+        assert!(host.current(id).is_ok());
         let next = host.invite(scope, Duration::from_secs(60)).unwrap();
         let other = host
             .accept(&server.keys, addr.ip(), Credential::Invite(next))
