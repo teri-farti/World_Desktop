@@ -20,3 +20,4 @@ key.properties
 .vscode/
 .DS_Store
 Thumbs.db
+__pycache__/

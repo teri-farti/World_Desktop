@@ -1,4 +1,4 @@
-name: Contracts
+name: Core and Flutter
 on: [push, pull_request]
 permissions:
   contents: read
@@ -10,10 +10,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - run: rustup component add rustfmt
+      - run: rustup component add rustfmt clippy
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: ./scripts/check.ps1
         shell: pwsh
-      - run: cargo check --workspace --all-features --locked
+      - run: python -m compileall -q drivers/linux-seat
   flutter:
     runs-on: ubuntu-latest
     defaults:

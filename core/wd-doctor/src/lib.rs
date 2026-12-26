@@ -6,6 +6,8 @@ pub enum Check {
     VaApi,
     MediaCodec,
     VirtualDisplay,
+    TabletDisplay,
+    GuestSeat,
     AudioDevices,
     Uinput,
     GamepadBackend,
@@ -18,6 +20,8 @@ pub const CHECKS: &[Check] = &[
     Check::VaApi,
     Check::MediaCodec,
     Check::VirtualDisplay,
+    Check::TabletDisplay,
+    Check::GuestSeat,
     Check::AudioDevices,
     Check::Uinput,
     Check::GamepadBackend,
@@ -66,32 +70,58 @@ fn codec(b: Backend) -> Status {
         Status::Missing(s)
     }
 }
+const CHECK_PNP: &str = concat!(
+    "if (!(Get-PnpDevice -Class Display -PresentOnly | Where-Object { ",
+    "$_.Status -eq 'OK' -and $_.FriendlyName -match ",
+    "'Indirect Display|Virtual Display|IddCx|WorldDesktop' })) {exit 1}"
+);
+const CHECK_AUDIO: &str =
+    "if (!(Get-PnpDevice -Class AudioEndpoint -PresentOnly -Status OK)){exit 1}";
+fn powershell(script: &str) -> bool {
+    check_command(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-Command", script],
+    )
+}
 impl Probe for System {
     fn inspect(&self, check: Check) -> Status {
         use Check::*;
-        match check{
-            Nvenc=>codec(Backend::Nvenc),
-            Qsv=>codec(Backend::Qsv),
-            Amf if cfg!(windows)=>codec(Backend::Amf),
-            VaApi if cfg!(target_os="linux")=>codec(Backend::VaApi),
-            MediaCodec if cfg!(target_os="android")=>result(check_command("dumpsys",&["media.codec"]),"Android MediaCodec"),
-            VirtualDisplay if cfg!(windows)=>result(check_command("powershell.exe",&["-NoProfile","-NonInteractive","-Command","if (!(Get-PnpDevice -Class Display -PresentOnly | Where-Object { $_.Status -eq 'OK' -and $_.FriendlyName -match 'Indirect Display|Virtual Display|IddCx|WorldDesktop' })) {exit 1}"]),"Indirect/virtual PnP display adapter (name match)"),
-            VirtualDisplay if cfg!(target_os="linux")=>result(check_command("pw-cli",&["info","0"])&&check_command("gamescope",&["--version"]),"PipeWire and gamescope"),
-            AudioDevices if cfg!(windows)=>result(check_command("powershell.exe",&["-NoProfile","-NonInteractive","-Command","if (!(Get-PnpDevice -Class AudioEndpoint -PresentOnly -Status OK)){exit 1}"]),"active audio endpoint"),
-            AudioDevices if cfg!(target_os="linux")=>result(check_command("wpctl",&["get-volume","@DEFAULT_AUDIO_SINK@"]),"PipeWire default sink"),
-            Uinput|GamepadBackend if cfg!(target_os="linux")=>result(std::fs::OpenOptions::new().write(true).open("/dev/uinput").is_ok(),"writable /dev/uinput"),
-            GamepadBackend if cfg!(windows)=>result(check_command("sc.exe",&["query","ViGEmBus"]),"ViGEmBus service (retired, archived 2023-11-02)"),
-            NatType=>{
+        match check {
+            Nvenc => codec(Backend::Nvenc),
+            Qsv => codec(Backend::Qsv),
+            Amf if cfg!(windows) => codec(Backend::Amf),
+            VaApi if cfg!(target_os="linux") => codec(Backend::VaApi),
+            MediaCodec if cfg!(target_os="android") => result(check_command("dumpsys",&["media.codec"]),"Android MediaCodec"),
+            VirtualDisplay if cfg!(windows) => result(powershell(CHECK_PNP),"Indirect/virtual PnP display adapter (name match)"),
+            VirtualDisplay if cfg!(target_os="linux") => result(check_command("pw-cli",&["info","0"])&&check_command("gamescope",&["--version"]),"PipeWire and gamescope"),
+            TabletDisplay if cfg!(windows) => {
+                let cli=std::env::var_os("WD_VDD_CLI").map(std::path::PathBuf::from);
+                result(cli.is_some_and(|p|p.is_absolute()&&p.is_file()),"WD_VDD_CLI absolute path (driver compatibility requires a live test)")
+            }
+            TabletDisplay if cfg!(target_os="linux") => result(
+                check_command("swaymsg",&["-r","-t","get_outputs"])&&check_command("grim",&["-h"]),
+                "Sway IPC and grim"),
+            GuestSeat if cfg!(target_os="linux") => result(
+                check_command("systemd-run",&["--version"]) &&
+                check_command("/usr/bin/python3",&["-I","-c","from Xlib.ext import xtest"]) &&
+                check_command("gst-inspect-1.0",&["ximagesrc"]) &&
+                check_command("gamescope",&["--version"]),
+                "systemd-run, Python XTEST, GStreamer ximagesrc and gamescope (UID and permissions require a live test)"),
+            AudioDevices if cfg!(windows) => result(powershell(CHECK_AUDIO),"active audio endpoint"),
+            AudioDevices if cfg!(target_os="linux") => result(check_command("wpctl",&["get-volume","@DEFAULT_AUDIO_SINK@"]),"PipeWire default sink"),
+            Uinput|GamepadBackend if cfg!(target_os="linux") => result(std::fs::OpenOptions::new().write(true).open("/dev/uinput").is_ok(),"writable /dev/uinput"),
+            GamepadBackend if cfg!(windows) => result(check_command("sc.exe",&["query","ViGEmBus"]),"ViGEmBus service (retired, archived 2023-11-02)"),
+            NatType => {
                 let Some(server)=&self.stun else{return Status::Inconclusive("set WD_STUN_URI or --stun HOST:PORT".into())};
                 match stun::discover(server){
-                    Ok(stun::Nat::Open)=>Status::Available("Open mapping, try direct P2P".into()),
-                    Ok(stun::Nat::FullCone)=>Status::Available("Full Cone, try direct P2P".into()),
-                    Ok(stun::Nat::Symmetric)=>Status::Available("Symmetric mapping, prefer relay".into()),
-                    Ok(stun::Nat::Unknown)=>Status::Inconclusive("filtering unknown, keep relay available".into()),
-                    Err(e)=>Status::Inconclusive(format!("STUN {e}, keep relay available"))
+                    Ok(stun::Nat::Open) => Status::Available("Open mapping, try direct P2P".into()),
+                    Ok(stun::Nat::FullCone) => Status::Available("Full Cone, try direct P2P".into()),
+                    Ok(stun::Nat::Symmetric) => Status::Available("Symmetric mapping, prefer relay".into()),
+                    Ok(stun::Nat::Unknown) => Status::Inconclusive("filtering unknown, keep relay available".into()),
+                    Err(e) => Status::Inconclusive(format!("STUN {e}, keep relay available"))
                 }
             },
-            _=>Status::Unsupported
+            _ => Status::Unsupported
         }
     }
 }

@@ -14,6 +14,10 @@ try {
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
     cargo check --workspace --locked
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    cargo check --workspace --all-features --locked
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    cargo clippy --workspace --all-features --all-targets --locked -- -D warnings
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
     cargo test --workspace --locked --features windows,linux,android
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
 } finally {
