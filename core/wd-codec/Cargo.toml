@@ -14,3 +14,5 @@ android = ["wd-protocol/android", "wd-capture/android"]
 [dependencies]
 wd-protocol.workspace = true
 wd-capture.workspace = true
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+openh264="0.9.10"

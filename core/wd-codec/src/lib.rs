@@ -214,6 +214,8 @@ pub struct Ffmpeg {
     profile: VideoProfile,
     pub chroma: Chroma,
     worker: Option<Encoder>,
+    #[cfg(any(windows, target_os = "linux"))]
+    decoder: Option<openh264::decoder::Decoder>,
 }
 impl Ffmpeg {
     pub fn new(backend: Backend, profile: VideoProfile, chroma: Chroma) -> io::Result<Self> {
@@ -223,6 +225,8 @@ impl Ffmpeg {
             profile,
             chroma,
             worker: None,
+            #[cfg(any(windows, target_os = "linux"))]
+            decoder: None,
         })
     }
     pub fn reconfigure(&mut self, profile: VideoProfile) -> io::Result<()> {
@@ -235,6 +239,29 @@ impl Ffmpeg {
     }
     pub fn request_idr(&mut self) {
         self.worker = None
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    fn h264(&mut self, bytes: &[u8]) -> io::Result<Pixels> {
+        use openh264::{decoder::Decoder, formats::YUVSource};
+        if self.decoder.is_none() {
+            self.decoder = Some(Decoder::new().map_err(|_| err())?)
+        }
+        let decoder = self.decoder.as_mut().ok_or_else(err)?;
+        let frame = decoder.decode(bytes).map_err(|_| err())?.ok_or_else(err)?;
+        let (width, height) = (self.profile.width, self.profile.height);
+        if frame.dimensions() != (width as usize, height as usize) {
+            return Err(err());
+        }
+        let mut bgra = vec![0; (width * height * 4) as usize];
+        frame.write_rgba8(&mut bgra);
+        for pixel in bgra.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        Ok(Pixels {
+            width,
+            height,
+            bgra,
+        })
     }
     fn decode_with(&self, data: Vec<u8>, hw: Option<&str>) -> io::Result<Pixels> {
         if data.is_empty() || data.len() > 16_777_216 {
@@ -336,6 +363,16 @@ impl VideoCodec for Ffmpeg {
         })
     }
     fn decode(&mut self, unit: AccessUnit) -> io::Result<Pixels> {
+        if unit.data.is_empty() || unit.data.len() > 16_777_216 {
+            return Err(err());
+        }
+        #[cfg(any(windows, target_os = "linux"))]
+        if self.profile.codec == Codec::H264 && self.chroma == Chroma::Yuv420 {
+            if let Ok(frame) = self.h264(&unit.data) {
+                return Ok(frame);
+            }
+            self.decoder = None;
+        }
         self.decode_with(unit.data, None)
     }
 }
@@ -402,8 +439,20 @@ fn software_loopback() {
         Chroma::Yuv420,
     )
     .unwrap();
-    for _ in 0..3 {
+    for width in [128, 128, 96, 128] {
+        codec
+            .reconfigure(VideoProfile {
+                width,
+                ..codec.profile.clone()
+            })
+            .unwrap();
         let data = codec.sample().unwrap();
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            let frame = codec.h264(&data).unwrap();
+            assert_eq!(frame.width, width);
+            assert!(frame.bgra[0].abs_diff(127) < 6)
+        }
         let pix = codec.decode_with(data, None).unwrap();
         assert!(pix.bgra[0].abs_diff(127) < 6)
     }

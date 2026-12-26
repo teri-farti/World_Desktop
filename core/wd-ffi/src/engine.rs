@@ -612,7 +612,7 @@ async fn serve(
                 let profile = p.abr.profile();
                 let (frame, stats) = p.next_unit(network().unwrap_or_default()).map_err(error)?;
                 host(|h| h.current(id).map(|_| ()).map_err(error))?;
-                peer.send(&Message::Stats(stats, profile))
+                peer.send(&Message::Stats(stats, profile, config.chroma))
                     .await
                     .map_err(error)?;
                 tokio::time::timeout(Duration::from_secs(5), peer.video(&frame))
@@ -917,38 +917,51 @@ fn latency(stats: &Telemetry) -> serde_json::Value {
     let [capture, encode, rtt, jitter, decode, render] = stats.milliseconds();
     json!({"capture_ms":capture,"encode_ms":encode,"network_rtt_ms":rtt,"network_jitter_ms":jitter,"decode_ms":decode,"render_ms":render})
 }
-fn output_frame(
-    slot: &FrameSlot,
-    id: SessionId,
-    frame: wd_codec::AccessUnit,
-    profile: &VideoProfile,
-    stats: &mut Telemetry,
-) -> ResultOf<Option<i64>> {
-    profile.validate().map_err(error)?;
-    if let Some(render) = RENDER.get() {
-        return Ok(Some(render(id, frame, stats)?));
-    }
-    #[cfg(target_os = "android")]
-    {
-        let _ = slot;
-        Err("Register a Surface before requesting video".into())
-    }
+struct Display<'a> {
+    slot: &'a FrameSlot,
     #[cfg(not(target_os = "android"))]
-    {
-        use wd_codec::VideoCodec;
-        let mut codec =
-            wd_codec::Ffmpeg::new(wd_codec::Backend::Software, profile.clone(), Chroma::Yuv420)
-                .map_err(error)?;
-        let start = Instant::now();
-        let pixels = codec.decode(frame).map_err(error)?;
-        stats.decode_us = wd_session::micros(start.elapsed());
-        stats.render_us = 0;
-        *slot.lock().map_err(error)? = Some(PendingFrame {
-            stats: stats.clone(),
-            bgra: Some(pixels.bgra),
-            ready: Instant::now(),
-        });
-        Ok(None)
+    decoder: Option<wd_codec::Ffmpeg>,
+}
+impl Display<'_> {
+    fn output_frame(
+        &mut self,
+        chroma: Chroma,
+        id: SessionId,
+        frame: wd_codec::AccessUnit,
+        profile: &VideoProfile,
+        stats: &mut Telemetry,
+    ) -> ResultOf<Option<i64>> {
+        profile.validate().map_err(error)?;
+        if let Some(render) = RENDER.get() {
+            return Ok(Some(render(id, frame, stats)?));
+        }
+        #[cfg(target_os = "android")]
+        {
+            let _ = (self.slot, chroma);
+            Err("Register a Surface before requesting video".into())
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            use wd_codec::VideoCodec;
+            if self.decoder.as_ref().is_none_or(|d| d.chroma != chroma) {
+                self.decoder = Some(
+                    wd_codec::Ffmpeg::new(wd_codec::Backend::Software, profile.clone(), chroma)
+                        .map_err(error)?,
+                )
+            }
+            let codec = self.decoder.as_mut().ok_or("Decoder unavailable")?;
+            codec.reconfigure(profile.clone()).map_err(error)?;
+            let start = Instant::now();
+            let pixels = codec.decode(frame).map_err(error)?;
+            stats.decode_us = wd_session::micros(start.elapsed());
+            stats.render_us = 0;
+            *self.slot.lock().map_err(error)? = Some(PendingFrame {
+                stats: stats.clone(),
+                bgra: Some(pixels.bgra),
+                ready: Instant::now(),
+            });
+            Ok(None)
+        }
     }
 }
 async fn client_loop(
@@ -959,6 +972,11 @@ async fn client_loop(
     slot: &FrameSlot,
 ) -> ResultOf<()> {
     let session = hex::encode(id.0);
+    let mut display = Display {
+        slot,
+        #[cfg(not(target_os = "android"))]
+        decoder: None,
+    };
     let mut last_rtt = 0u32;
     let mut jitter = 0;
     let mut last_ping = None::<Instant>;
@@ -1003,7 +1021,7 @@ async fn client_loop(
         match msg {
             Message::Disconnect => return Ok(()),
             Message::NextFrame | Message::RequestIdr => {
-                let Message::Stats(mut stats, profile) =
+                let Message::Stats(mut stats, profile, chroma) =
                     tokio::time::timeout(Duration::from_secs(10), peer.read())
                         .await
                         .map_err(error)?
@@ -1022,9 +1040,9 @@ async fn client_loop(
                     stats.rtt_us = last_rtt;
                     stats.jitter_us = jitter
                 }
-                let texture = output_frame(slot, id, frame, &profile, &mut stats)?;
+                let texture = display.output_frame(chroma, id, frame, &profile, &mut stats)?;
                 emit(
-                    json!({"session":session,"texture":texture,"profile":profile,"telemetry":stats,"ms":stats.milliseconds(),"latency":latency(&stats)}),
+                    json!({"session":session,"texture":texture,"profile":profile,"chroma":chroma,"telemetry":stats,"ms":stats.milliseconds(),"latency":latency(&stats)}),
                 );
             }
             Message::Ping(n) => {

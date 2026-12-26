@@ -36,7 +36,7 @@ pub enum Message {
     Accepted(SessionId, Target),
     Input(wd_input::Input),
     Overlay(Spectator),
-    Stats(Telemetry, wd_protocol::VideoProfile),
+    Stats(Telemetry, wd_protocol::VideoProfile, wd_protocol::Chroma),
     Audio(Vec<u8>),
     RequestIdr,
     NextFrame,
@@ -466,11 +466,17 @@ mod tests {
         };
         pipeline.source.start(Target::Window(7)).unwrap();
         let (unit, timing) = pipeline.next_unit((10000, 500, 0)).unwrap();
-        host.send(&Message::Stats(timing.clone(), profile.clone()))
-            .await
-            .unwrap();
+        host.send(&Message::Stats(
+            timing.clone(),
+            profile.clone(),
+            Chroma::Yuv420,
+        ))
+        .await
+        .unwrap();
         host.video(&unit).await.unwrap();
-        let Message::Stats(mut observed, received_profile) = guest.read().await.unwrap() else {
+        let Message::Stats(mut observed, received_profile, Chroma::Yuv420) =
+            guest.read().await.unwrap()
+        else {
             panic!()
         };
         assert_eq!(timing, observed);
