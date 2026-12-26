@@ -108,7 +108,7 @@ world-desktop/
 
 ### Build and verify
 
-Use stable Rust with rustfmt, clippy and a native C toolchain. Put FFmpeg with libx264 on PATH to exercise the media tests. The host adapters and Android bindings have additional [runtime dependencies](docs/RUNTIME.md).
+Use stable Rust with rustfmt, clippy and a native C/C++ toolchain. Put FFmpeg with libx264 on PATH to exercise the media tests. The host adapters and Android bindings have additional [runtime dependencies](docs/RUNTIME.md).
 
 ```bash
 cargo check --workspace --locked
