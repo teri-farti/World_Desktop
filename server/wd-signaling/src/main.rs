@@ -1,15 +1,6 @@
-#[cfg(feature = "service")]
 #[tokio::main]
-async fn main() -> std::process::ExitCode {
-    unavailable()
-}
-
-#[cfg(not(feature = "service"))]
-fn main() -> std::process::ExitCode {
-    unavailable()
-}
-
-fn unavailable() -> std::process::ExitCode {
-    eprintln!("wd-signaling: service pending, no sockets opened");
-    std::process::ExitCode::FAILURE
+async fn main() -> std::io::Result<()> {
+    let addr = std::env::var("WD_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into());
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    axum::serve(listener, wd_signaling::router()).await
 }
