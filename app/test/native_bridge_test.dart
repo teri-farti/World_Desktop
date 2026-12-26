@@ -1,3 +1,4 @@
+import 'dart:ffi';
 import 'dart:io';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
@@ -8,7 +9,9 @@ import 'package:world_desktop/core/ffi/generated/frb_generated.dart';
 void main() {
   final library = Platform.environment['WD_FFI_LIBRARY'];
   test('native bridge checks version and rejects malformed IDs', () async {
-    await RustLib.init(externalLibrary: ExternalLibrary.open(library!));
+    final ffi = DynamicLibrary.open(library!);
+    expect(ffi.providesSymbol('wd_texture_submit'), isTrue);
+    await RustLib.init(externalLibrary: ExternalLibrary.open(library));
     addTearDown(RustLib.dispose);
     expect(api.protocolVersion(), 1);
     await expectLater(

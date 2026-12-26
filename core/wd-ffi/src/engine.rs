@@ -199,7 +199,31 @@ fn runtime() -> ResultOf<tokio::runtime::Runtime> {
         .build()
         .map_err(error)
 }
+type OverlayQueue = std::collections::VecDeque<(Instant, Spectator)>;
+static MARKS: LazyLock<Mutex<HashMap<SessionId, OverlayQueue>>> = LazyLock::new(Default::default);
+#[cfg(not(target_os = "android"))]
+fn take_marks(id: SessionId) -> ResultOf<Vec<Spectator>> {
+    Ok(MARKS
+        .lock()
+        .map_err(error)?
+        .remove(&id)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(t, mut mark)| {
+            let age = t.elapsed().as_millis();
+            match &mut mark {
+                Spectator::Pointer { .. } if age < 400 => Some(mark),
+                Spectator::Mark { ttl_ms, .. } if age < *ttl_ms as u128 => {
+                    *ttl_ms -= age as u32;
+                    Some(mark)
+                }
+                _ => None,
+            }
+        })
+        .collect())
+}
 pub struct StreamConfig {
+    pub grace: Duration,
     pub profile: VideoProfile,
     pub backend: wd_codec::Backend,
     pub chroma: Chroma,
@@ -234,10 +258,11 @@ impl StreamConfig {
             .get("software_fallback")
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
-        let profile: VideoProfile = serde_json::from_value(value).map_err(error)?;
+        let profile: VideoProfile = serde_json::from_value(value.clone()).map_err(error)?;
         profile.validate().map_err(error)?;
         Ok(Self {
             profile,
+            grace: Duration::from_secs(value["grace"].as_u64().unwrap_or(15).min(300)),
             backend,
             chroma,
             fallback,
@@ -311,20 +336,25 @@ pub fn listen(
                 }
                 .map_err(error)
             })?;
+            emit(json!({"accepted":key}));
             changed();
             let mut network = NetworkStats::default();
+            let grace = config.grace;
             let result = serve(id, &mut peer, config, || {
                 connection.as_ref().map(|c| network.sample(c))
             })
             .await;
             let _ = host(|h| {
                 if result.is_err() {
-                    h.lost(id, Duration::from_secs(15))
+                    h.lost(id, grace)
                 } else {
                     h.terminate(id)
                 }
                 Ok(())
             });
+            if let Ok(mut marks) = MARKS.lock() {
+                marks.remove(&id);
+            }
             changed();
             result
         };
@@ -336,6 +366,7 @@ pub fn listen(
         if let Ok(mut l) = LISTENERS.lock() {
             l.remove(&key);
         }
+        emit(json!({"listener_done":key}));
     });
     rx.recv_timeout(Duration::from_secs(10)).map_err(error)?
 }
@@ -400,7 +431,8 @@ async fn serve(
     config: StreamConfig,
     mut network: impl FnMut() -> Option<(u32, u32, u16)>,
 ) -> ResultOf<()> {
-    let target = host(|h| Ok(h.current(id).map_err(error)?.scope.target.clone()))?;
+    let scope = host(|h| Ok(h.current(id).map_err(error)?.scope.clone()))?;
+    let target = scope.target;
     #[cfg(windows)]
     let mut observed = None;
     #[cfg(windows)]
@@ -497,9 +529,30 @@ async fn serve(
     } else {
         None
     };
-    peer.send(&Message::Accepted(id, target.clone()))
-        .await
-        .map_err(error)?;
+    #[cfg(windows)]
+    {
+        let anchor = match &target {
+            Target::Workspace(_) => guest
+                .as_ref()
+                .and_then(|(w, _)| w.overlay_window().ok())
+                .map(|v| ("window", v)),
+            Target::VirtualDisplay(display) => {
+                display_source(*display).ok().map(|v| ("monitor", v))
+            }
+            _ => None,
+        };
+        if let Some((kind, handle)) = anchor {
+            emit(json!({"session":hex::encode(id.0), "overlay_anchor":{(kind): handle}}));
+        }
+    }
+    peer.send(&Message::Ready(
+        id,
+        target.clone(),
+        config.profile.clone(),
+        scope.permissions,
+    ))
+    .await
+    .map_err(error)?;
     #[cfg(any(windows, target_os = "linux"))]
     let mut pipeline: Option<wd_session::Pipeline<wd_capture::Desktop>> = None;
     #[cfg(any(windows, target_os = "linux"))]
@@ -535,6 +588,25 @@ async fn serve(
             Message::Input(event) => host(|h| h.input(id, event).map_err(error)),
             Message::Overlay(mark) => host(|h| {
                 h.observe(id, &mark).map_err(error)?;
+                if !matches!(mark, Spectator::RequestControl) {
+                    let mut queues = MARKS.lock().map_err(error)?;
+                    for link in h.indicators() {
+                        if link.session.id == id
+                            || link.suspended
+                            || link.session.scope.target != target
+                        {
+                            continue;
+                        }
+                        let q = queues.entry(link.session.id).or_default();
+                        if matches!(mark, Spectator::Pointer { .. }) {
+                            q.retain(|(_, m)| !matches!(m, Spectator::Pointer { .. }));
+                        }
+                        if q.len() >= 64 {
+                            q.pop_front();
+                        }
+                        q.push_back((Instant::now(), mark.clone()));
+                    }
+                }
                 emit(json!({"session":hex::encode(id.0),"overlay":mark}));
                 Ok(())
             }),
@@ -610,11 +682,28 @@ async fn serve(
                 next_frame =
                     Instant::now() + Duration::from_secs_f64(1.0 / p.abr.profile().fps as f64);
                 let profile = p.abr.profile();
-                let (frame, stats) = p.next_unit(network().unwrap_or_default()).map_err(error)?;
-                host(|h| h.current(id).map(|_| ()).map_err(error))?;
-                peer.send(&Message::Stats(stats, profile, config.chroma))
-                    .await
-                    .map_err(error)?;
+                let net = network();
+                let (frame, stats) = p.next_unit(net.unwrap_or_default()).map_err(error)?;
+                let (controlling, slot) = host(|h| {
+                    h.current(id).map_err(error)?;
+                    h.indicators()
+                        .into_iter()
+                        .find(|l| l.session.id == id)
+                        .map(|l| (l.controlling, l.session.slot))
+                        .ok_or_else(|| "Disconnected".into())
+                })?;
+                peer.send(&Message::View {
+                    stats,
+                    profile,
+                    chroma: config.chroma,
+                    encoder: format!("{:?}", p.codec.active_backend()),
+                    loss_per_mille: net.map(|v| v.2),
+                    controlling,
+                    slot,
+                    marks: take_marks(id)?,
+                })
+                .await
+                .map_err(error)?;
                 tokio::time::timeout(Duration::from_secs(5), peer.video(&frame))
                     .await
                     .map_err(error)?
@@ -671,7 +760,7 @@ pub fn dial(
                 secret.zeroize()
             }
             sent.map_err(error)?;
-            let Message::Accepted(id, target) =
+            let Message::Ready(id, target, profile, permissions) =
                 tokio::time::timeout(Duration::from_secs(10), peer.read())
                     .await
                     .map_err(error)?
@@ -679,6 +768,7 @@ pub fn dial(
             else {
                 return Err("Access denied".into());
             };
+            profile.validate().map_err(error)?;
             let (sender, mut queue) = mpsc::channel(128);
             let frames = FrameSlot::default();
             let (cancel, stop) = tokio::sync::oneshot::channel();
@@ -706,7 +796,9 @@ pub fn dial(
                 remove_client(id, &frames)?;
                 return Err("Connection cancelled".into());
             }
-            emit(json!({"session":session,"target":target}));
+            emit(
+                json!({"session":session,"target":target,"permissions":permissions,"ready":profile,"remote":hex::encode(expected.0)}),
+            );
             let result = tokio::select! {
                 biased;
                 _=stop=>{
@@ -921,6 +1013,7 @@ struct Display<'a> {
     slot: &'a FrameSlot,
     #[cfg(not(target_os = "android"))]
     decoder: Option<wd_codec::Ffmpeg>,
+    software: bool,
 }
 impl Display<'_> {
     fn output_frame(
@@ -932,6 +1025,7 @@ impl Display<'_> {
         stats: &mut Telemetry,
     ) -> ResultOf<Option<i64>> {
         profile.validate().map_err(error)?;
+        self.software = false;
         if let Some(render) = RENDER.get() {
             return Ok(Some(render(id, frame, stats)?));
         }
@@ -943,6 +1037,17 @@ impl Display<'_> {
         #[cfg(not(target_os = "android"))]
         {
             use wd_codec::VideoCodec;
+            let start = Instant::now();
+            if let Some(texture) = crate::texture::present(id, profile, &frame.data, false) {
+                stats.decode_us = wd_session::micros(start.elapsed());
+                *self.slot.lock().map_err(error)? = Some(PendingFrame {
+                    stats: stats.clone(),
+                    bgra: None,
+                    ready: Instant::now(),
+                });
+                return Ok(Some(texture));
+            }
+            self.software = true;
             if self.decoder.as_ref().is_none_or(|d| d.chroma != chroma) {
                 self.decoder = Some(
                     wd_codec::Ffmpeg::new(wd_codec::Backend::Software, profile.clone(), chroma)
@@ -951,16 +1056,17 @@ impl Display<'_> {
             }
             let codec = self.decoder.as_mut().ok_or("Decoder unavailable")?;
             codec.reconfigure(profile.clone()).map_err(error)?;
-            let start = Instant::now();
             let pixels = codec.decode(frame).map_err(error)?;
             stats.decode_us = wd_session::micros(start.elapsed());
             stats.render_us = 0;
+            let ready = Instant::now();
+            let texture = crate::texture::present(id, profile, &pixels.bgra, true);
             *self.slot.lock().map_err(error)? = Some(PendingFrame {
                 stats: stats.clone(),
-                bgra: Some(pixels.bgra),
-                ready: Instant::now(),
+                bgra: texture.is_none().then_some(pixels.bgra),
+                ready,
             });
-            Ok(None)
+            Ok(texture)
         }
     }
 }
@@ -976,6 +1082,7 @@ async fn client_loop(
         slot,
         #[cfg(not(target_os = "android"))]
         decoder: None,
+        software: false,
     };
     let mut last_rtt = 0u32;
     let mut jitter = 0;
@@ -1021,11 +1128,19 @@ async fn client_loop(
         match msg {
             Message::Disconnect => return Ok(()),
             Message::NextFrame | Message::RequestIdr => {
-                let Message::Stats(mut stats, profile, chroma) =
-                    tokio::time::timeout(Duration::from_secs(10), peer.read())
-                        .await
-                        .map_err(error)?
-                        .map_err(error)?
+                let Message::View {
+                    mut stats,
+                    profile,
+                    chroma,
+                    encoder,
+                    loss_per_mille,
+                    controlling,
+                    slot: pad,
+                    marks,
+                } = tokio::time::timeout(Duration::from_secs(10), peer.read())
+                    .await
+                    .map_err(error)?
+                    .map_err(error)?
                 else {
                     return Ok(());
                 };
@@ -1042,7 +1157,7 @@ async fn client_loop(
                 }
                 let texture = display.output_frame(chroma, id, frame, &profile, &mut stats)?;
                 emit(
-                    json!({"session":session,"texture":texture,"profile":profile,"chroma":chroma,"telemetry":stats,"ms":stats.milliseconds(),"latency":latency(&stats)}),
+                    json!({"session":session,"texture":texture,"software":display.software,"encoder":encoder,"loss":loss_per_mille,"control":controlling,"slot":pad,"marks":marks,"profile":profile,"chroma":chroma,"telemetry":stats,"ms":stats.milliseconds(),"latency":latency(&stats)}),
                 );
             }
             Message::Ping(n) => {
@@ -1072,6 +1187,106 @@ async fn client_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(not(target_os = "android"))]
+    fn native_renderer_borrows_packet_and_bypasses_software_decode() {
+        use crate::texture::{present, wd_texture_submit};
+        use std::sync::atomic::AtomicUsize;
+        static PACKET: AtomicUsize = AtomicUsize::new(0);
+        extern "C" fn submit(
+            _session: *const u8,
+            kind: u32,
+            width: u32,
+            height: u32,
+            bytes: *const u8,
+            len: usize,
+        ) -> i64 {
+            PACKET.store(bytes as usize, Ordering::Relaxed);
+            if (kind, width, height, len) == (1, 1280, 720, 4) {
+                37
+            } else {
+                -1
+            }
+        }
+        let profile = VideoProfile {
+            width: 1280,
+            height: 720,
+            fps: 120,
+            codec: Codec::H264,
+            max_kbps: 8000,
+            adaptive: true,
+        };
+        let id = SessionId([22; 16]);
+        let data = vec![0, 0, 1, 9];
+        let packet = data.as_ptr() as usize;
+        let frame = wd_codec::AccessUnit {
+            sequence: 15,
+            keyframe: true,
+            data,
+        };
+        let slot = FrameSlot::default();
+        let mut output = Display {
+            slot: &slot,
+            decoder: None,
+            software: false,
+        };
+        let mut stats = Telemetry {
+            frame: 15,
+            capture_us: 10,
+            encode_us: 20,
+            rtt_us: 40,
+            jitter_us: 10,
+            decode_us: 0,
+            render_us: 0,
+            bitrate_kbps: 8000,
+            reason: AbrReason::Stable,
+        };
+        wd_texture_submit(Some(submit));
+        let texture = output.output_frame(Chroma::Yuv420, id, frame, &profile, &mut stats);
+        wd_texture_submit(None);
+        assert_eq!(texture.unwrap(), Some(37));
+        assert_eq!(PACKET.load(Ordering::Relaxed), packet);
+        assert!(output.decoder.is_none() && !output.software);
+        assert!(slot.lock().unwrap().as_ref().unwrap().bgra.is_none());
+        assert_eq!(present(id, &profile, &[0; 4], false), None);
+    }
+
+    #[test]
+    fn bounded_listener_grace_and_invalid_profiles() {
+        let config = r#"{"width":1280,"height":720,"fps":144,"codec":"H264","max_kbps":6000,"adaptive":true,"grace":990}"#;
+        assert_eq!(
+            StreamConfig::from_json(config).unwrap().grace,
+            Duration::from_secs(300)
+        );
+        assert!(StreamConfig::from_json(&config.replace("1280", "1279")).is_err());
+    }
+    #[test]
+    #[cfg(not(target_os = "android"))]
+    fn expired_marks_are_not_replayed() {
+        let id = SessionId([22; 16]);
+        MARKS.lock().unwrap().insert(
+            id,
+            [
+                (
+                    Instant::now() - Duration::from_secs(2),
+                    Spectator::Mark {
+                        x: 0.2,
+                        y: 0.2,
+                        ttl_ms: 1000,
+                    },
+                ),
+                (Instant::now(), Spectator::Pointer { x: 0.4, y: 0.1 }),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        assert!(take_marks(SessionId([33; 16])).unwrap().is_empty());
+        assert_eq!(
+            take_marks(id).unwrap(),
+            [Spectator::Pointer { x: 0.4, y: 0.1 }]
+        );
+        assert!(take_marks(id).unwrap().is_empty());
+    }
     #[test]
     fn fallback_frame_is_single_use_and_bound_to_session_and_sequence() {
         let id = SessionId([71; 16]);

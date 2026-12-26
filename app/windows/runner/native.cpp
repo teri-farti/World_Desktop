@@ -1,0 +1,410 @@
+#include "native.h"
+#include "utils.h"
+#include "video.h"
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
+#include <shellapi.h>
+#include <algorithm>
+#include <vector>
+
+namespace video {
+FlutterDesktopTextureRegistrarRef registry;
+}
+namespace {
+using V = flutter::EncodableValue;
+using Map = flutter::EncodableMap;
+using List = flutter::EncodableList;
+using Channel = flutter::MethodChannel<V>;
+using video::Output;
+using video::registry;
+std::unique_ptr<Channel> channel;
+HWND root;
+Install install;
+std::map<std::string, std::shared_ptr<Output>> outputs;
+std::mutex outputsLock;
+NOTIFYICONDATAW tray{};
+constexpr UINT trayEvent = WM_APP + 37;
+const V& field(const Map& row, const char* key) { return row.at(V(key)); }
+const std::string& str(const Map& row, const char* key) {
+  return std::get<std::string>(field(row, key));
+}
+bool flag(const Map& row, const char* key) {
+  return std::get<bool>(field(row, key));
+}
+void invoke(const char* method, const V& value) {
+  channel->InvokeMethod(method, std::make_unique<V>(value));
+}
+
+int64_t submit(const uint8_t* id, uint32_t kind, uint32_t w, uint32_t h,
+               const uint8_t* data, size_t length) {
+  std::shared_ptr<Output> output;
+  {
+    std::lock_guard<std::mutex> lock(outputsLock);
+    auto it = outputs.find(SessionKey(id));
+    if (it == outputs.end()) return -1;
+    output = it->second;
+  }
+  if (output->w != w || output->h != h) return -1;
+  struct Apartment {
+    HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    ~Apartment() {
+      if (SUCCEEDED(hr)) CoUninitialize();
+    }
+  };
+  thread_local Apartment apartment;
+  if (!output->upload(kind, data, length)) return -1;
+  return FlutterDesktopTextureRegistrarMarkExternalTextureFrameAvailable(
+             registry, output->texture)
+             ? output->texture
+             : -1;
+}
+
+void release(const std::string& key) {
+  auto it = outputs.find(key);
+  if (it == outputs.end()) return;
+  auto keep = new std::shared_ptr<Output>(it->second);
+  outputs.erase(it);
+  if (IsWindow((*keep)->popup)) DestroyWindow((*keep)->popup);
+  FlutterDesktopTextureRegistrarUnregisterExternalTexture(
+      registry, (*keep)->texture,
+      [](void* p) { delete static_cast<std::shared_ptr<Output>*>(p); }, keep);
+}
+struct Mark {
+  double x, y;
+  ULONGLONG until;
+  bool laser;
+};
+struct Bar {
+  std::string id;
+  HWND panel = nullptr, overlay = nullptr, target = nullptr;
+  HMONITOR monitor = nullptr;
+  std::wstring name;
+  bool control = false, swap = false;
+  std::vector<Mark> marks;
+  ~Bar() {
+    DestroyWindow(panel);
+    DestroyWindow(overlay);
+  }
+  void place() {
+    RECT rect{};
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    if (target && IsWindow(target) && !IsIconic(target))
+      GetWindowRect(target, &rect);
+    else if (monitor && GetMonitorInfoW(monitor, &info))
+      rect = info.rcMonitor;
+    else {
+      ShowWindow(overlay, SW_HIDE);
+      return;
+    }
+    SetWindowPos(overlay, HWND_TOPMOST, rect.left, rect.top,
+                 rect.right - rect.left, rect.bottom - rect.top,
+                 SWP_SHOWWINDOW | SWP_NOACTIVATE);
+  }
+  static LRESULT CALLBACK proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCCREATE)
+      SetWindowLongPtrW(
+          window, GWLP_USERDATA,
+          reinterpret_cast<LONG_PTR>(
+              reinterpret_cast<CREATESTRUCT*>(lp)->lpCreateParams));
+    auto bar = reinterpret_cast<Bar*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (!bar) return DefWindowProcW(window, msg, wp, lp);
+    bool top = window == bar->panel;
+    if (msg == WM_CLOSE || msg == WM_SYSCOMMAND) return 0;
+    if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if (msg == WM_LBUTTONUP && top) {
+      int x = LOWORD(lp);
+      if (x >= 522 && bar->swap)
+        invoke("swap", V());
+      else if (x >= 414)
+        invoke("kill", V(bar->id));
+      else if (x >= 318 && bar->control)
+        invoke("pause", V(bar->id));
+      return 0;
+    }
+    if (msg == WM_TIMER && !top) {
+      auto& marks = bar->marks;
+      marks.erase(std::remove_if(marks.begin(), marks.end(),
+                                 [](const Mark& m) {
+                                   return GetTickCount64() >= m.until;
+                                 }),
+                  marks.end());
+      if (marks.empty()) {
+        KillTimer(window, 1);
+        ShowWindow(window, SW_HIDE);
+      } else {
+        bar->place();
+        InvalidateRect(window, nullptr, FALSE);
+      }
+      return 0;
+    }
+    if (msg == WM_PAINT) {
+      PAINTSTRUCT ps;
+      HDC dc = BeginPaint(window, &ps);
+      RECT rect;
+      GetClientRect(window, &rect);
+      SetBkMode(dc, TRANSPARENT);
+      SetTextColor(dc, RGB(242, 248, 255));
+      HBRUSH bg = CreateSolidBrush(top ? RGB(19, 31, 44) : RGB(0, 0, 0));
+      FillRect(dc, &rect, bg);
+      DeleteObject(bg);
+      if (top) {
+        if (bar->swap) {
+          RECT swap = {522, 0, 620, 44};
+          DrawTextW(dc, L"P1 ↔ P2", -1, &swap,
+                    DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+        }
+        RECT label = {12, 0, 314, 44};
+        DrawTextW(dc, bar->name.c_str(), -1, &label,
+                  DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+        RECT pause = {318, 0, 414, 44}, stop = {414, 0, 522, 44};
+        SetTextColor(dc, RGB(108, 235, 197));
+        DrawTextW(dc, bar->control ? L"Отозвать" : L"Просмотр", -1, &pause,
+                  DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+        HBRUSH red = CreateSolidBrush(RGB(179, 39, 57));
+        FillRect(dc, &stop, red);
+        DeleteObject(red);
+        SetTextColor(dc, RGB(255, 255, 255));
+        DrawTextW(dc, L"Отключить", -1, &stop,
+                  DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+      } else {
+        for (auto& mark : bar->marks) {
+          int x = static_cast<int>(mark.x * rect.right),
+              y = static_cast<int>(mark.y * rect.bottom);
+          auto brush = CreateSolidBrush(mark.laser ? RGB(255, 77, 65)
+                                                   : RGB(96, 227, 187));
+          auto old = SelectObject(dc, brush);
+          Ellipse(dc, x - 6, y - 6, x + 6, y + 6);
+          SelectObject(dc, old);
+          DeleteObject(brush);
+        }
+      }
+      EndPaint(window, &ps);
+      return 0;
+    }
+    return DefWindowProcW(window, msg, wp, lp);
+  }
+};
+std::map<std::string, std::unique_ptr<Bar>> bars;
+void indicators(const List& rows) {
+  bars.clear();
+  int y = 12;
+  for (const auto& item : rows) {
+    auto& row = std::get<Map>(item);
+    auto bar = std::make_unique<Bar>();
+    bar->id = str(row, "id");
+    bar->control = flag(row, "control");
+    bar->swap = flag(row, "swap");
+    auto& name = str(row, "title");
+    bar->name.resize(name.size() + 1);
+    MultiByteToWideChar(CP_UTF8, 0, name.c_str(), -1, bar->name.data(),
+                        static_cast<int>(bar->name.size()));
+    bar->name = std::wstring(flag(row, "paused") ? L"Пауза  "
+                             : flag(row, "mic")  ? L"MIC ON  "
+                                                 : L"MIC OFF  ") +
+                bar->name.c_str();
+    bar->target = reinterpret_cast<HWND>(field(row, "window").LongValue());
+    bar->monitor =
+        reinterpret_cast<HMONITOR>(field(row, "monitor").LongValue());
+    DWORD flags = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    bar->panel = CreateWindowExW(flags, L"WDIndicator", L"", WS_POPUP, 12, y,
+                                 bar->swap ? 620 : 522, 44, nullptr, nullptr,
+                                 GetModuleHandle(nullptr), bar.get());
+    bar->overlay =
+        CreateWindowExW(flags | WS_EX_TRANSPARENT | WS_EX_LAYERED,
+                        L"WDIndicator", L"", WS_POPUP, 0, 0, 1, 1, nullptr,
+                        nullptr, GetModuleHandle(nullptr), bar.get());
+    SetLayeredWindowAttributes(bar->overlay, RGB(0, 0, 0), 0, LWA_COLORKEY);
+    SetWindowDisplayAffinity(bar->panel, WDA_EXCLUDEFROMCAPTURE);
+    SetWindowDisplayAffinity(bar->overlay, WDA_EXCLUDEFROMCAPTURE);
+    ShowWindow(bar->panel, SW_SHOWNOACTIVATE);
+    y += 48;
+    auto id = bar->id;
+    bars.emplace(id, std::move(bar));
+  }
+}
+void transfer() {
+  auto hwnd = GetForegroundWindow();
+  DWORD pid = 0;
+  GetWindowThreadProcessId(hwnd, &pid);
+  if (pid == GetCurrentProcessId()) return;
+  invoke("transfer", V(reinterpret_cast<int64_t>(
+                         MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL))));
+}
+}  // namespace
+void StartNative(HWND window, flutter::FlutterEngine* engine) {
+  root = window;
+  DragAcceptFiles(root, TRUE);
+  MFStartup(MF_VERSION);
+  WNDCLASSW cls{};
+  cls.lpfnWndProc = Bar::proc;
+  cls.hInstance = GetModuleHandle(nullptr);
+  cls.hCursor = LoadCursor(nullptr, IDC_ARROW);
+  cls.lpszClassName = L"WDIndicator";
+  RegisterClassW(&cls);
+  engine->GetGraphicsAdapter(video::adapter.ReleaseAndGetAddressOf());
+  registry = FlutterDesktopRegistrarGetTextureRegistrar(
+      engine->GetRegistrarForPlugin("WorldDesktop"));
+  tray.cbSize = sizeof(tray);
+  tray.hWnd = root;
+  tray.uID = 1;
+  tray.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
+  tray.uCallbackMessage = trayEvent;
+  tray.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
+  wcscpy_s(tray.szTip, L"World Desktop");
+  Shell_NotifyIconW(NIM_ADD, &tray);
+  channel =
+      std::make_unique<Channel>(engine->messenger(), "world.desktop/native",
+                                &flutter::StandardMethodCodec::GetInstance());
+  channel->SetMethodCallHandler([](const auto& call, auto result) {
+    auto& method = call.method_name();
+    const auto& args = *call.arguments();
+    if (method == "attach") {
+      if (!install) {
+        auto lib = GetModuleHandleW(L"wd_ffi.dll");
+        FARPROC addr = lib ? GetProcAddress(lib, "wd_texture_submit") : nullptr;
+        memcpy(&install, &addr, sizeof(install));
+        if (!install) {
+          result->Error("library", "wd_texture_submit");
+          return;
+        }
+        install(submit);
+      }
+      auto& row = std::get<Map>(args);
+      auto output = std::make_shared<Output>();
+      if (!output->init(static_cast<UINT>(field(row, "width").LongValue()),
+                        static_cast<UINT>(field(row, "height").LongValue()),
+                        static_cast<UINT>(field(row, "fps").LongValue()))) {
+        result->Error("gpu", "D3D11");
+        return;
+      }
+      std::lock_guard<std::mutex> lock(outputsLock);
+      auto& id = str(row, "id");
+      release(id);
+      outputs[id] = output;
+      result->Success(V("D3D11"));
+      return;
+    } else if (method == "detach" || method == "popout") {
+      std::lock_guard<std::mutex> lock(outputsLock);
+      auto& key = std::get<std::string>(args);
+      if (method == "detach")
+        release(key);
+      else if (!outputs.count(key) || !outputs[key]->popout()) {
+        result->Error("window", "DXGI");
+        return;
+      }
+    } else if (method == "pick") {
+      HWND previous = GetForegroundWindow();
+      POINT pt;
+      GetCursorPos(&pt);
+      HMENU menu = CreatePopupMenu();
+      auto& items = std::get<List>(args);
+      UINT number = 0;
+      for (const auto& item : items) {
+        auto& title = std::get<std::string>(item);
+        std::wstring label(title.size() + 1, L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, title.c_str(), -1, label.data(),
+                            static_cast<int>(label.size()));
+        AppendMenuW(menu, MF_STRING, ++number, label.c_str());
+      }
+      SetForegroundWindow(root);
+      int pick = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x,
+                                pt.y, 0, root, nullptr);
+      DestroyMenu(menu);
+      if (!SetForegroundWindow(previous) || GetForegroundWindow() != previous)
+        pick = 0;
+      result->Success(V(pick - 1));
+      return;
+    } else if (method == "indicators")
+      indicators(std::get<List>(args));
+    else if (method == "mark") {
+      auto& event = std::get<Map>(args);
+      auto it = bars.find(str(event, "id"));
+      if (it != bars.end()) {
+        auto& bar = *it->second;
+        bool laser = event.count(V("Pointer")) != 0;
+        auto& pos = std::get<Map>(field(event, laser ? "Pointer" : "Mark"));
+        if (laser)
+          bar.marks.erase(std::remove_if(bar.marks.begin(), bar.marks.end(),
+                                         [](const Mark& m) { return m.laser; }),
+                          bar.marks.end());
+        if (bar.marks.size() >= 256) bar.marks.erase(bar.marks.begin());
+        bar.marks.push_back(
+            {std::get<double>(field(pos, "x")),
+             std::get<double>(field(pos, "y")),
+             GetTickCount64() +
+                 (laser ? 400 : field(pos, "ttl_ms").LongValue()),
+             laser});
+        bar.place();
+        SetTimer(bar.overlay, 1, 32, nullptr);
+        InvalidateRect(bar.overlay, nullptr, FALSE);
+      }
+    } else if (method == "hotkey") {
+      UnregisterHotKey(root, 1);
+      if (!RegisterHotKey(root, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+                          std::get<std::string>(args)[0])) {
+        result->Error("hotkey", "Сочетание занято");
+        return;
+      }
+    } else {
+      result->NotImplemented();
+      return;
+    }
+    result->Success();
+  });
+}
+bool HandleNative(UINT message, WPARAM w, LPARAM l) {
+  if (message == WM_DROPFILES) {
+    auto drop = reinterpret_cast<HDROP>(w);
+    const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+    List paths;
+    // The UI rejects over-sized batches before opening any files.
+    for (UINT i = 0; i < count && i < 17; ++i) {
+      auto length = DragQueryFileW(drop, i, nullptr, 0);
+      std::vector<wchar_t> path(length + 1);
+      if (DragQueryFileW(drop, i, path.data(), length + 1))
+        paths.emplace_back(Utf8FromUtf16(path.data()));
+    }
+    DragFinish(drop);
+    if (channel && !paths.empty()) invoke("drop", V(paths));
+    return true;
+  }
+  if (message == WM_HOTKEY && w == 1) {
+    transfer();
+    return true;
+  }
+  if (message == trayEvent && (l == WM_RBUTTONUP || l == WM_LBUTTONUP)) {
+    POINT pt;
+    GetCursorPos(&pt);
+    HWND previous = GetForegroundWindow();
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, 1, L"Отправить активное окно");
+    AppendMenuW(menu, MF_STRING, 2, L"Вернуть окно");
+    AppendMenuW(menu, MF_STRING, 3, L"World Desktop");
+    SetForegroundWindow(root);
+    int choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x,
+                                pt.y, 0, root, nullptr);
+    DestroyMenu(menu);
+    if (choice == 1 && SetForegroundWindow(previous)) transfer();
+    if (choice == 2) invoke("restore", V());
+    if (choice == 3) ShowWindow(root, SW_RESTORE);
+    return true;
+  }
+  return false;
+}
+void StopNative() {
+  if (!channel) return;
+  if (install) {
+    install(nullptr);
+    install = nullptr;
+  }
+  while (!outputs.empty()) release(outputs.begin()->first);
+  bars.clear();
+  DragAcceptFiles(root, FALSE);
+  UnregisterHotKey(root, 1);
+  Shell_NotifyIconW(NIM_DELETE, &tray);
+  channel->SetMethodCallHandler(nullptr);
+  channel.reset();
+  video::adapter.Reset();
+  MFShutdown();
+}

@@ -5,10 +5,13 @@ version: 0.1.0+1
 environment:
   sdk: ">=3.13.0 <4.0.0"
 dependencies:
+  bloc: ^9.2.3
+  crypto: ^3.0.8
   flutter:
     sdk: flutter
   flutter_rust_bridge: 2.11.1
   material_ui: ^1.14.0
+  qr: ^4.0.1
 dev_dependencies:
   flutter_test:
     sdk: flutter

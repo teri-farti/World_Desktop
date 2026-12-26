@@ -1,13 +1,464 @@
-import 'package:flutter/foundation.dart';
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
 
-typedef StreamView = ({
-  String host,
-  String peer,
-  String target,
-  int textureId,
-  bool mic,
-});
+import 'package:bloc/bloc.dart';
+import 'package:flutter/services.dart';
 
-class SessionStore extends ValueNotifier<Map<String, StreamView>> {
-  SessionStore() : super(const {});
+import '../ffi/engine.dart';
+import '../ffi/generated/api.dart' as api;
+import '../../features/session/session.dart';
+import 'permissions.dart';
+import 'preferences.dart';
+
+class Seat {
+  Seat(this.display, this.id, this.name);
+  final BigInt display;
+  final String? id;
+  final String name;
+  Source get source => id == null
+      ? Source('VirtualDisplay', display.toInt(), name)
+      : Source('Workspace', unhex(id!), name);
+}
+
+class Ticket {
+  Ticket(this.code, this.source, this.expires);
+  final String code, source;
+  final DateTime expires;
+  String get compact => base64Url.encode(unhex(code)).replaceAll('=', '');
+  String link(String host) => Uri(
+    scheme: 'wd',
+    host: 'invite',
+    path: '/$compact',
+    queryParameters: {'host': host},
+  ).toString();
+}
+
+class Desktop extends Cubit<int> {
+  Desktop() : super(0);
+  Directory? folder;
+  Json? identity;
+  String get id => identity?['id'] ?? '';
+  String? failure;
+  int page = 0, active = 0;
+  bool theater = false;
+  bool dark = true, hosting = false, busy = false, pip = false;
+  bool get connected => identity != null && failure == null;
+  String pin = '', address = '127.0.0.1:7777', transport = 'tcp';
+  String remote = '', method = 'pin', credential = '', certificate = '';
+  Json video = {
+    'width': 1280,
+    'height': 720,
+    'fps': 60,
+    'codec': 'H264',
+    'max_kbps': 6000,
+    'adaptive': true,
+    'backend': 'nvenc',
+    'software_fallback': true,
+    'chroma': '420',
+    'grace': 15,
+  };
+  Json pen = {
+    'enabled': false,
+    'palm': true,
+    'curve': 1.0,
+    'button': 'barrel',
+    'gyro': 'off',
+    'activation': 'always',
+    'x': 1.0,
+    'y': 1.0,
+    'dead': 0.02,
+    'invertX': false,
+    'invertY': false,
+    'dpi': 160,
+  };
+  List<Json> layout = [];
+  List<Json> contacts = [];
+  List<Source> targets = [];
+  List<List<dynamic>> outputs = [];
+  final seats = <Seat>[];
+  final tickets = <Ticket>[];
+  final policies = <String, Map<String, bool>>{};
+  final mac = <String, String>{};
+  final sleeping = <String>{};
+  final autoAccept = <String>{};
+  final reopen = <String, ({String peer, String address, String link})>{};
+  final listeners = <String, Json>{};
+  List<Connection> incoming = [];
+  final streams = <String, Live>{};
+  final _anchors = <String, Json>{};
+  final annotations = <String, Trail>{};
+  List<String>? report;
+  String hotkey = 'W';
+  String? pinTarget;
+  StreamSubscription<String>? events;
+  final messages = StreamController<String>.broadcast();
+  final reviews = StreamController<Json>.broadcast();
+  final drops = StreamController<List<String>>.broadcast();
+  final transfers = StreamController<int>.broadcast();
+  final rng = Random.secure();
+  Timer? _save;
+  Future<void> _writing = Future.value();
+
+  Future<void> restorePreferences() async {
+    final path = folder;
+    if (path == null) return;
+    final prefs = await Preferences.read(path);
+    if (prefs == null || isClosed) return;
+    dark = prefs.dark;
+    hotkey = prefs.hotkey;
+    video.addAll(prefs.video);
+    pen.addAll(prefs.pen);
+    layout = prefs.layout;
+    update();
+  }
+
+  void savePreferences() {
+    if (folder == null || isClosed) return;
+    _save?.cancel();
+    _save = Timer(const Duration(milliseconds: 350), flushPreferences);
+  }
+
+  Future<void> flushPreferences() {
+    _save?.cancel();
+    _save = null;
+    final path = folder;
+    if (path == null) return Future.value();
+    final prefs = Preferences(dark, hotkey, video, pen, layout);
+    return _writing = _writing.then((_) => run(() => prefs.write(path)));
+  }
+
+  void update() {
+    if (!isClosed) emit(state + 1);
+  }
+
+  void go(int i) {
+    if (i != 2) theater = false;
+    page = i;
+    update();
+  }
+
+  void notify(Object text) {
+    if (!isClosed) messages.add(text.toString());
+  }
+
+  Future<void> run(Future<void> Function() task) async {
+    try {
+      await task();
+    } catch (e) {
+      notify(e);
+    }
+  }
+
+  Future<void> boot() async {
+    try {
+      folder = await initialize();
+      if (isClosed) return;
+      await run(restorePreferences);
+      if (isClosed) return;
+      identity = jsonDecode(await api.device());
+      await reloadContacts();
+      native.setMethodCallHandler(platformEvent);
+      events = api.events().listen(
+        (line) => run(() => handle(jsonDecode(line))),
+        onError: notify,
+      );
+      if (!Platform.isAndroid) {
+        await run(refresh);
+        await run(() => setHotkey(hotkey));
+      }
+    } catch (e) {
+      failure = e.toString();
+    }
+    update();
+  }
+
+  Future<void> reloadContacts() async {
+    contacts = (jsonDecode(await api.accounts()) as List).cast<Json>();
+    update();
+  }
+
+  Future<void> refresh() async {
+    Json raw = {};
+    try {
+      raw = jsonDecode(await api.displayTargets());
+    } catch (e) {
+      if (!Platform.isLinux) rethrow;
+    }
+    if (Platform.isLinux)
+      raw['windows'] = await native.invokeListMethod<dynamic>('windows') ?? [];
+    outputs = (raw['outputs'] as List? ?? raw['monitors'] as List? ?? [])
+        .cast<List<dynamic>>();
+    targets = [
+      for (final pair in raw['monitors'] ?? [])
+        Source('Physical', pair[0], 'Экран • ${pair[1]}'),
+      for (final pair in raw['windows'] ?? [])
+        if (pair[1] != '') Source('Window', pair[0], pair[1]),
+    ];
+    update();
+  }
+
+  List<Source> get sources => [for (final s in seats) s.source, ...targets];
+  String label(Json t) =>
+      sources.where((s) => s.key == jsonEncode(t)).firstOrNull?.name ??
+      '${t.keys.first} • ${t.values.first is List ? shortId(hex(t.values.first)) : t.values.first}';
+  String name(String id) =>
+      contacts.where((c) => c['device_id'] == id).firstOrNull?['account'] ??
+      shortId(id);
+  Future<void> setHotkey(String key) async {
+    await native.invokeMethod('hotkey', key);
+    if (hotkey != key) {
+      hotkey = key;
+      savePreferences();
+    }
+    update();
+  }
+
+  Future<dynamic> platformEvent(MethodCall c) async {
+    switch (c.method) {
+      case 'pipMode':
+        pip = c.arguments == true;
+        update();
+      case 'swap':
+        await run(() => api.swapGamepadSlots(slotA: 1, slotB: 2));
+      case 'kill':
+        final id = c.arguments as String;
+        final found = incoming.where((item) => item.id == id).firstOrNull;
+        if (found != null) {
+          autoAccept.remove(found.peer);
+          reopen.removeWhere((_, v) => v.peer == found.peer);
+        }
+        await run(() => api.disconnect(sessionId: id));
+      case 'pause':
+        await run(
+          () => api.grantControl(sessionId: c.arguments, enabled: false),
+        );
+      case 'restore':
+        await run(api.restoreWindow);
+      case 'drop':
+        if (page == 2 && !pip) drops.add((c.arguments as List).cast<String>());
+      case 'transfer':
+        transfers.add(c.arguments as int);
+      case 'idr':
+        streams[c.arguments]?.requestIdr();
+    }
+  }
+
+  Future<void> indicators() async {
+    if (Platform.isAndroid) return;
+    await native.invokeMethod('indicators', [
+      for (final c in incoming)
+        {
+          'id': c.id,
+          'title':
+              '${c.slot == null ? '' : '${c.slot}  •  '}${name(c.peer)}  •  ${label(c.target)}',
+          'swap':
+              c.slot == 'P1' &&
+              incoming.any((p) => p.slot == 'P2' && !p.paused) &&
+              !c.paused,
+          'mic': c.mic,
+          'control': c.control,
+          'paused': c.paused,
+          'window': c.target['Window'] ?? c.target['Game'] ?? 0,
+          'monitor': c.target['Physical'] ?? 0,
+          ...?_anchors[c.id],
+        },
+    ]);
+  }
+
+  Future<void> handle(Json e) async {
+    if (isClosed) return;
+    final String? sid = e['session'];
+    if (e.containsKey('key')) {
+      reviews.add(e);
+      return;
+    }
+    if (e['accepted'] != null) {
+      listeners.remove(e['accepted']);
+
+      update();
+    }
+    if (e['listener_done'] != null) {
+      final key = e['listener_done'];
+      listeners.remove(key);
+
+      final next = reopen.remove(key);
+      update();
+      if (next != null && hosting && autoAccept.contains(next.peer)) {
+        await Future<void>.delayed(const Duration(seconds: 1));
+        if (hosting && autoAccept.contains(next.peer))
+          await listen(next.peer, next.address, next.link);
+      }
+      return;
+    }
+    if (e['error'] != null) {
+      if (!reopen.containsKey(e['listener']) ||
+          !e['error'].toString().contains('Elapsed'))
+        notify(e['error']);
+    }
+    if (e['connections'] != null) {
+      incoming = [for (final row in e['connections']) Connection(row)];
+      _anchors.removeWhere((k, _) => !incoming.any((c) => c.id == k));
+      for (final k in annotations.keys.toList()) {
+        if (!incoming.any((c) => c.id == k)) annotations.remove(k)?.dispose();
+      }
+      for (final c in incoming) {
+        annotations.putIfAbsent(c.id, Trail.new);
+      }
+      update();
+      await indicators();
+      return;
+    }
+    if (sid != null && e['overlay_anchor'] is Json) {
+      if (incoming.any((c) => c.id == sid)) {
+        _anchors[sid] = e['overlay_anchor'];
+        await indicators();
+      }
+      return;
+    }
+    if (e['overlay'] != null) {
+      if (e['overlay'] == 'RequestControl') {
+        notify(
+          'Запрос управления • ${name(incoming.where((c) => c.id == sid).firstOrNull?.peer ?? '')}',
+        );
+      } else {
+        annotations[sid]?.add(e['overlay']);
+        await native.invokeMethod('mark', {'id': sid, ...e['overlay']});
+      }
+      return;
+    }
+    if (e['disconnected'] != null) {
+      streams.remove(e['disconnected'])?.dispose();
+      active = 0;
+      if (streams.isEmpty) theater = false;
+      update();
+      return;
+    }
+    if (sid == null) return;
+    if (e['ready'] != null) {
+      final live = Live(
+        sid,
+        e['remote'],
+        e['target'],
+        e['ready'],
+        notify,
+        permissions: e['permissions'] ?? {},
+      );
+      streams[sid] = live;
+      active = streams.length - 1;
+      go(2);
+      try {
+        await live.start();
+      } catch (err) {
+        await api.disconnect(sessionId: sid);
+        rethrow;
+      }
+    } else if (e['telemetry'] != null) {
+      final live = streams[sid];
+      try {
+        await live?.frame(e);
+      } catch (err) {
+        if (live?.closed == false) {
+          await api.disconnect(sessionId: sid);
+          rethrow;
+        }
+      }
+    } else if (e['denied'] != null) {
+      notify('Отклонено • ${e['denied']}');
+    }
+  }
+
+  Future<void> diagnose([String? stun]) async {
+    report = null;
+    update();
+    report = await api.runDiagnostics(stun: stun);
+    update();
+  }
+
+  Future<void> host() async {
+    pin = List.generate(8, (_) => rng.nextInt(10)).join();
+    await api.startHost(auditPath: '${folder!.path}/sessions.wda', pin: pin);
+    hosting = true;
+    update();
+    await refresh();
+  }
+
+  Future<void> stop() async {
+    await api.stopAll();
+    hosting = false;
+    pin = '';
+    listeners.clear();
+    reopen.clear();
+    autoAccept.clear();
+    pinTarget = null;
+    tickets.clear();
+    policies.clear();
+    update();
+  }
+
+  Future<void> connect() async {
+    if (busy) return;
+    busy = true;
+    update();
+    try {
+      var secret = credential.trim();
+      if (method == 'invite' && secret.length == 43)
+        secret = hex(base64Url.decode('$secret='));
+      await api.connect(
+        address: address.trim(),
+        certificate: transport == 'quic' ? certificate.trim() : null,
+        expectedHost: remote.trim(),
+        method: method,
+        credential: method == 'paired' ? '' : secret,
+      );
+      credential = '';
+    } finally {
+      busy = false;
+      update();
+    }
+  }
+
+  Future<void> listen(String expected, String bind, String link) async {
+    final key = expected.trim().toLowerCase();
+    final Json info = jsonDecode(
+      await api.listenOnce(
+        address: bind,
+        transport: link,
+        expectedDevice: key,
+        video: jsonEncode(video),
+      ),
+    );
+    if (!hosting) return;
+
+    listeners[info['listener']] = info;
+    if (autoAccept.contains(key) && link != 'quic') {
+      reopen[info['listener']] = (
+        peer: key,
+        address: info['address'],
+        link: link,
+      );
+    }
+    update();
+  }
+
+  @override
+  Future<void> close() async {
+    native.setMethodCallHandler(null);
+    await events?.cancel();
+    if (_save != null) await flushPreferences();
+    await _writing;
+    for (final live in streams.values) {
+      live.dispose();
+    }
+    for (final t in annotations.values) {
+      t.dispose();
+    }
+    if (identity != null) await api.stopAll();
+    await messages.close();
+    await reviews.close();
+    await transfers.close();
+    await drops.close();
+    return super.close();
+  }
 }

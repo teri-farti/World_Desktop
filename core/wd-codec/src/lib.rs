@@ -237,6 +237,9 @@ impl Ffmpeg {
         }
         Ok(())
     }
+    pub fn active_backend(&self) -> Backend {
+        self.backend
+    }
     pub fn request_idr(&mut self) {
         self.worker = None
     }

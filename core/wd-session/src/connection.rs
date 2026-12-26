@@ -56,6 +56,22 @@ pub enum Message {
     Resume(SessionId),
     Begin(Upload, u32),
     Block(u32, Vec<u8>),
+    Ready(
+        SessionId,
+        Target,
+        wd_protocol::VideoProfile,
+        wd_protocol::Permissions,
+    ),
+    View {
+        stats: Telemetry,
+        profile: wd_protocol::VideoProfile,
+        chroma: wd_protocol::Chroma,
+        encoder: String,
+        loss_per_mille: Option<u16>,
+        controlling: bool,
+        slot: Option<wd_input::Slot>,
+        marks: Vec<Spectator>,
+    },
 }
 pub struct Peer<L> {
     pub keys: Keys,
@@ -274,6 +290,76 @@ mod tests {
     use wd_audit::LocalJournal;
     use wd_crypto::{HostPin, Secret, Trust, Vault};
     use wd_protocol::Permissions;
+    #[test]
+    fn ready_and_view_carry_grants_and_native_presentation_data() {
+        let profile = wd_protocol::VideoProfile {
+            width: 1920,
+            height: 1080,
+            fps: 144,
+            codec: wd_protocol::Codec::H264,
+            max_kbps: 12000,
+            adaptive: true,
+        };
+        let grant = Permissions {
+            pointer: true,
+            ..Default::default()
+        };
+        let ready = Message::Ready(
+            SessionId([7; 16]),
+            Target::Window(13),
+            profile.clone(),
+            grant.clone(),
+        );
+        let bytes = encode(&ready).unwrap();
+        let Message::Ready(_, target, actual, rights) = decode(&bytes).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            (target, actual, rights),
+            (Target::Window(13), profile.clone(), grant)
+        );
+        let stats = Telemetry {
+            frame: 5,
+            capture_us: 2,
+            encode_us: 5,
+            rtt_us: 8000,
+            jitter_us: 200,
+            decode_us: 0,
+            render_us: 0,
+            bitrate_kbps: 12000,
+            reason: wd_protocol::AbrReason::PacketLoss,
+        };
+        let view = Message::View {
+            stats,
+            profile,
+            chroma: wd_protocol::Chroma::Yuv420,
+            encoder: "Qsv".into(),
+            loss_per_mille: Some(32),
+            controlling: true,
+            slot: Some(wd_input::Slot::P2),
+            marks: vec![
+                Spectator::Mark {
+                    x: 0.1,
+                    y: 0.9,
+                    ttl_ms: 1000
+                };
+                64
+            ],
+        };
+        let bytes = encode(&view).unwrap();
+        let Message::View {
+            marks,
+            slot,
+            loss_per_mille,
+            ..
+        } = decode(&bytes).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(marks.len(), 64);
+        assert_eq!(slot, Some(wd_input::Slot::P2));
+        assert_eq!(loss_per_mille, Some(32));
+    }
     #[derive(Default)]
     struct Store(std::collections::HashMap<String, Vec<u8>>);
     impl Vault for Store {

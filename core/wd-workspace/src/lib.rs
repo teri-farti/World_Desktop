@@ -125,7 +125,8 @@ mod seats {
         type Error = io::Error;
         fn create_display(&mut self, b: DisplayBackend, p: VideoProfile) -> io::Result<u64> {
             p.validate()?;
-            let id = OsRng.next_u64();
+            // JSON integers must round-trip through Dart's signed 64-bit int.
+            let id = OsRng.next_u64() & i64::MAX as u64;
             let name = format!("wd-{}", hex::encode(id.to_be_bytes()));
             let native = Native::create(b, p, name)?;
             self.displays.insert(

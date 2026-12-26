@@ -210,6 +210,8 @@ impl SeatSink for WindowSink {
 pub struct TabletSink {
     display: u64,
     monitor: usize,
+    // Keep key releases paired with the original recipient across focus changes.
+    shortcuts: Option<(WindowSink, std::collections::HashSet<u16>)>,
     worker: std::sync::mpsc::SyncSender<Option<Pen>>,
     result: std::sync::mpsc::Receiver<Result<(), Error>>,
 }
@@ -273,9 +275,62 @@ impl TabletSink {
         Ok(Self {
             display,
             monitor,
+            shortcuts: None,
             worker: tx,
             result,
         })
+    }
+
+    fn shortcut(&mut self, scan: u16, down: bool) -> Result<(), Error> {
+        // Tablet sessions support only the drawing toolbar. These messages
+        // are local to the selected window and never use global SendInput.
+        if !matches!(scan, 26 | 27 | 29 | 42 | 44 | 57) {
+            return Err(Error::Denied);
+        }
+        let event = Input::Key { scan, down };
+        if !down {
+            let (sink, held) = self.shortcuts.as_mut().ok_or(Error::Denied)?;
+            if !held.remove(&scan) {
+                return Err(Error::Denied);
+            }
+            let result = sink.emit(event);
+            if held.is_empty() {
+                self.shortcuts = None;
+            }
+            return result;
+        }
+        let hwnd = unsafe { GetForegroundWindow() };
+        let window = WindowSink::open(hwnd as u64)?;
+        let [x, y, w, h] = monitor_rect(self.monitor)?;
+        let mut r = windows_sys::Win32::Foundation::RECT::default();
+        let mut origin = windows_sys::Win32::Foundation::POINT::default();
+        if unsafe { GetClientRect(hwnd, &mut r) } == 0
+            || unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut origin) } == 0
+            || r.right <= 0
+            || r.bottom <= 0
+            || origin.x < x
+            || origin.y < y
+            || origin.x.saturating_add(r.right) > x.saturating_add(w)
+            || origin.y.saturating_add(r.bottom) > y.saturating_add(h)
+            || !window.focused(&Target::Window(hwnd as u64))
+        {
+            return Err(Error::Denied);
+        }
+        if let Some((sink, held)) = self.shortcuts.as_mut() {
+            if sink.hwnd != hwnd as usize || (scan == 44 && !held.contains(&29)) {
+                return Err(Error::Denied);
+            }
+            sink.emit(event)?;
+            held.insert(scan);
+        } else {
+            if scan == 44 {
+                return Err(Error::Denied);
+            }
+            let mut first = window;
+            first.emit(event)?;
+            self.shortcuts = Some((first, [scan].into()));
+        }
+        Ok(())
     }
 }
 impl SeatSink for TabletSink {
@@ -286,6 +341,7 @@ impl SeatSink for TabletSink {
     }
     fn emit(&mut self, e: Input) -> Result<(), Error> {
         let p = match e {
+            Input::Key { scan, down } => return self.shortcut(scan, down),
             Input::Stylus(p) => Some(p),
             Input::Pen {
                 x,

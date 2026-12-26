@@ -2,6 +2,8 @@ pub mod api;
 mod engine;
 #[cfg(feature = "bridge")]
 mod frb_generated;
+#[cfg(not(target_os = "android"))]
+mod texture;
 /// Plugin owns native textures. Dart receives only Flutter texture identifiers.
 pub trait TextureRegistry {
     type Surface;

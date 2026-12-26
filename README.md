@@ -15,7 +15,7 @@ Cross-platform, ultra-low-latency remote desktop, game/application streaming, **
 
 ---
 
-**Development build.** Rust implements authenticated peer connections, encrypted signaling, local audit, media and input adapters. The Flutter shell exposes generated bindings. The feature list below describes the product roadmap. Read the [runtime guide and current limits](docs/RUNTIME.md) before testing with other people. UI and audio processing are separate milestones.
+**Development build.** Rust implements authenticated peer connections, encrypted signaling, local audit, media and input adapters. The [Flutter application](app/README.md) connects to wd-ffi and includes Android, Windows and Linux runners. The feature list below describes the product roadmap. Read the [runtime guide and current limits](docs/RUNTIME.md) before testing with other people. Audio streaming and hardware performance validation remain open.
 
 [Architecture](docs/ARCHITECTURE.md) · [Security model](docs/SECURITY_MODEL.md) · [Permissions](docs/PERMISSIONS_MATRIX.md)
 

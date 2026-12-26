@@ -550,6 +550,11 @@ impl GuestWindow {
             .ok_or_else(denied)?;
         Ok(c)
     }
+    /// Host-side overlay anchor. Never sent to a remote peer.
+    pub fn overlay_window(&self) -> io::Result<u64> {
+        self.verify()?;
+        Ok(self.hwnd as u64)
+    }
     pub fn sink(&self) -> io::Result<GuestSink> {
         let _lease = self.verify()?;
         let window = WindowSink::open(self.hwnd as _).map_err(|_| denied())?;

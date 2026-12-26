@@ -1,32 +1,92 @@
-import 'package:material_ui/material_ui.dart';
-
+import '../../core/theme/theme.dart';
 import 'doctor.dart';
 
-class DoctorScreen extends StatefulWidget {
-  const DoctorScreen({super.key, required this.controller});
-  final DoctorController controller;
+class DoctorReport extends StatelessWidget {
+  const DoctorReport(this.rows, {super.key});
+  final List<String> rows;
   @override
-  State<DoctorScreen> createState() => _DoctorScreenState();
+  Widget build(BuildContext context) => Column(
+    children: [
+      for (final row in rows)
+        Builder(
+          builder: (c) {
+            final name = row.split(' ').first;
+            final ok = row.startsWith('$name Available'),
+                missing = row.startsWith('$name Missing');
+            final color = ok
+                ? colors(c).primary
+                : missing
+                ? colors(c).error
+                : Colors.orange;
+            return ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(
+                ok
+                    ? Icons.check_circle
+                    : missing
+                    ? Icons.cancel
+                    : Icons.info,
+                color: color,
+              ),
+              title: Text(
+                const {
+                      'Nvenc': 'NVENC',
+                      'Amf': 'AMF',
+                      'Qsv': 'QSV',
+                      'VaApi': 'VA-API',
+                      'NatType': 'NAT',
+                    }[name] ??
+                    name,
+              ),
+              subtitle: Text(row.substring(name.length).trim()),
+              trailing: IconButton(
+                tooltip: 'Открыть инструкцию',
+                icon: const Icon(Icons.menu_book_outlined),
+                onPressed: () => showDialog(
+                  context: c,
+                  builder: (_) => AlertDialog(
+                    title: Text(name),
+                    content: Text(guidance[name] ?? row),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+    ],
+  );
 }
 
-class _DoctorScreenState extends State<DoctorScreen> {
-  late final Future<List<String>> report = widget.controller.runPreflight();
-
+class DoctorScreen extends StatefulWidget {
+  const DoctorScreen(this.app, {super.key});
+  final Desktop app;
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('wd-doctor')),
-    body: FutureBuilder<List<String>>(
-      future: report,
-      builder: (context, snapshot) {
-        if (snapshot.hasError)
-          return const Center(child: Icon(Icons.error_outline));
-        final rows = snapshot.data;
-        if (rows == null)
-          return const Center(child: CircularProgressIndicator());
-        return ListView(
-          children: [for (final row in rows) ListTile(title: Text(row))],
-        );
-      },
-    ),
-  );
+  State<DoctorScreen> createState() => _DoctorState();
+}
+
+class _DoctorState extends State<DoctorScreen> {
+  String stun = '';
+  bool running = false;
+  @override
+  Widget build(BuildContext c) => FlowPage([
+    Panel(heading: 'wd-doctor', icon: Icons.health_and_safety_outlined, [
+      field('STUN • host:port (необязательно)', stun, (v) => stun = v),
+      gap,
+      FilledButton.icon(
+        icon: const Icon(Icons.play_arrow),
+        label: const Text('Запустить проверку'),
+        onPressed: running
+            ? null
+            : () async {
+                setState(() => running = true);
+                await widget.app.run(
+                  () => widget.app.diagnose(stun.isEmpty ? null : stun),
+                );
+                if (mounted) setState(() => running = false);
+              },
+      ),
+      if (running) const LinearProgressIndicator(),
+      if (widget.app.report != null) DoctorReport(widget.app.report!),
+    ]),
+  ]);
 }

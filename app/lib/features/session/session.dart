@@ -1,21 +1,271 @@
-import '../../core/state/session_store.dart';
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
 
-typedef StageStats = ({
-  int captureUs,
-  int encodeUs,
-  int rttUs,
-  int jitterUs,
-  int decodeUs,
-  int renderUs,
-  int kbps,
-  String abrReason,
-});
+import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 
-abstract interface class SessionController {
-  Stream<Map<String, StreamView>> get active;
-  Stream<StageStats> telemetry(String sessionId);
-  void pointer(String sessionId, double x, double y, {Duration? markLifetime});
-  Future<void> requestControl(String sessionId);
-  Future<void> handOver(String sessionId, String? peer);
-  Future<void> stopCapture(String sessionId);
+import '../../core/ffi/engine.dart';
+import '../../core/ffi/generated/api.dart' as api;
+import '../../core/state/permissions.dart';
+
+class Trail extends ChangeNotifier {
+  final points = <({ui.Offset pos, DateTime at, int ttl, bool laser})>[];
+  Timer? timer;
+  void add(Json event) {
+    final laser = event.containsKey('Pointer');
+    final data = event[laser ? 'Pointer' : 'Mark'];
+    if (data == null) return;
+    if (laser) points.removeWhere((p) => p.laser);
+    if (points.length >= 200) points.removeAt(0);
+    points.add((
+      pos: ui.Offset(data['x'].toDouble(), data['y'].toDouble()),
+      at: DateTime.now(),
+      ttl: laser ? 400 : (data['ttl_ms'] as int).clamp(1, 10000),
+      laser: laser,
+    ));
+    notifyListeners();
+    timer ??= Timer.periodic(const Duration(milliseconds: 32), (t) {
+      points.removeWhere(
+        (p) => DateTime.now().difference(p.at).inMilliseconds >= p.ttl,
+      );
+      if (points.isEmpty) {
+        t.cancel();
+        timer = null;
+      }
+      notifyListeners();
+    });
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    super.dispose();
+  }
+}
+
+/// Video is independent of navigation. Only a format/control change or a
+/// software frame rebuilds the viewport. HUD updates are throttled separately.
+class Live extends ChangeNotifier {
+  Live(
+    this.id,
+    this.peer,
+    this.target,
+    this.profile,
+    this.onError, {
+    this.permissions = const {},
+  });
+  final Json permissions;
+  final String id, peer;
+  final Json target;
+  Json profile;
+  final void Function(Object) onError;
+  final trail = Trail();
+  final hud = ValueNotifier<Json>({});
+  final clock = Stopwatch()..start();
+  final history = <double>[];
+  int last = 0, refresh = 0;
+  int? texture;
+  ui.Image? image;
+  bool closed = false, control = false, attached = false;
+  String? slot;
+  String decoder = '—';
+  // Android may report a Surface presentation several frames after submission.
+  // Keep the associated profile and ABR reading until the feedback arrives.
+  final _submitted = <int, Json>{};
+  Json? _confirmed;
+  bool _idr = false;
+  void requestIdr() => _idr = true;
+
+  Future<void> start() async {
+    try {
+      decoder =
+          await native.invokeMethod<String>('attach', {'id': id, ...profile}) ??
+          'CPU';
+      attached = true;
+    } catch (e) {
+      if (Platform.isAndroid) rethrow;
+      decoder = 'CPU';
+    }
+    if (closed) {
+      await detach();
+      return;
+    }
+    await api.requestFrame(sessionId: id, idr: true);
+  }
+
+  Future<void> detach() async {
+    if (!attached) return;
+    attached = false;
+    try {
+      await native.invokeMethod('detach', id);
+    } catch (e) {
+      onError(e);
+    }
+  }
+
+  void sample(Json event) {
+    if (closed) return;
+    final telemetry = event['telemetry'];
+    final int? presented = event['presented'];
+    if (presented != null) {
+      final submitted = _submitted.remove(presented);
+      if (submitted != null &&
+          presented > (_confirmed?['telemetry']['frame'] ?? -1)) {
+        _confirmed = {...submitted, 'telemetry': telemetry};
+      }
+      return;
+    }
+    if (_submitted.length >= 64) _submitted.remove(_submitted.keys.first);
+    _submitted[telemetry['frame']] = event;
+    final now = clock.elapsedMicroseconds;
+    if (last != 0) {
+      history.add((now - last) / 1000);
+      if (history.length > 90) history.removeAt(0);
+    }
+    last = now;
+    if (now - refresh > 200000 || hud.value.isEmpty) {
+      refresh = now;
+      final sample = _confirmed ?? event;
+      hud.value = {
+        ...sample,
+        'confirmed': _confirmed != null,
+        'history': List<double>.of(history),
+        'decoder': sample['texture'] == null
+            ? 'CPU'
+            : sample['software'] == true
+            ? 'CPU → $decoder'
+            : decoder,
+      };
+      _confirmed = null;
+    }
+  }
+
+  Future<void> frame(Json event) async {
+    if (closed) return;
+    sample(event);
+    if (event['presented'] != null) return;
+    for (final mark in event['marks'] ?? []) {
+      if (mark is Json) trail.add(mark);
+    }
+    final next = event['profile'];
+    final n = BigInt.from(event['telemetry']['frame']);
+    bool redraw =
+        texture != event['texture'] ||
+        control != event['control'] ||
+        slot != event['slot'] ||
+        next['width'] != profile['width'] ||
+        next['height'] != profile['height'];
+    if (control != event['control']) _epoch++;
+    texture = event['texture'];
+    control = event['control'];
+    slot = event['slot'];
+    profile = next;
+    if (texture == null) {
+      final bytes = await api.takeFrame(sessionId: id, frame: n);
+      final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+      final desc = ui.ImageDescriptor.raw(
+        buffer,
+        width: profile['width'],
+        height: profile['height'],
+        pixelFormat: ui.PixelFormat.bgra8888,
+      );
+      try {
+        final codec = await desc.instantiateCodec();
+        try {
+          final result = await codec.getNextFrame();
+          if (closed) {
+            result.image.dispose();
+            return;
+          }
+          image?.dispose();
+          image = result.image;
+        } finally {
+          codec.dispose();
+        }
+      } finally {
+        desc.dispose();
+        buffer.dispose();
+      }
+      redraw = true;
+    }
+    if (closed) return;
+    if (redraw) notifyListeners();
+    // Let the next capture overlap the compositor wait. Only the fallback
+    // image needs Dart-side backpressure. Android reports Surface callbacks.
+    if (!Platform.isAndroid) {
+      final feedback = _present(n);
+      if (texture == null) await feedback;
+    }
+    if (closed) return;
+    final idr = _idr;
+    _idr = false;
+    await api.requestFrame(sessionId: id, idr: idr);
+  }
+
+  Future<void> _present(BigInt n) async {
+    if (!SchedulerBinding.instance.framesEnabled) return;
+    try {
+      await SchedulerBinding.instance.endOfFrame.timeout(
+        const Duration(milliseconds: 80),
+      );
+      if (!closed &&
+          _submitted.isNotEmpty &&
+          _submitted.keys.last == n.toInt()) {
+        await api.framePresented(sessionId: id, frame: n);
+      }
+    } on TimeoutException {
+      // No presentation to report while the window is suspended.
+    } catch (e) {
+      // The native slot keeps only the newest frame. A superseded texture
+      // can be discarded between endOfFrame and the call on the worker.
+      if (!closed && e != 'Frame unavailable') onError(e);
+    }
+  }
+
+  Future<void> _inputs = Future.value();
+  int _pending = 0;
+  int _epoch = 0;
+  Future<void> input(Json event) {
+    if (closed || !control) return Future.value();
+    // FRB calls run on a worker pool. Keep key-up after key-down, even
+    // if several pointers or a keyboard shortcut arrive in the same tick.
+    final epoch = _epoch;
+    if (_pending >= 12 &&
+        event['Mouse'] != null &&
+        (event['Mouse']['dx'] != 0 || event['Mouse']['dy'] != 0))
+      return Future.value();
+    final json = jsonEncode(event);
+    _pending++;
+    return _inputs = _inputs.then((_) async {
+      try {
+        if (!closed && control && epoch == _epoch)
+          await api.sendInput(sessionId: id, input: json);
+      } catch (e) {
+        if (!closed) onError(e);
+      } finally {
+        _pending--;
+      }
+    });
+  }
+
+  Future<void> overlay(Object event) async {
+    if (event is Json) trail.add(event);
+    try {
+      await api.spectator(sessionId: id, overlay: jsonEncode(event));
+    } catch (e) {
+      if (!closed) onError(e);
+    }
+  }
+
+  @override
+  void dispose() {
+    closed = true;
+    image?.dispose();
+    hud.dispose();
+    trail.dispose();
+    unawaited(detach());
+    super.dispose();
+  }
 }

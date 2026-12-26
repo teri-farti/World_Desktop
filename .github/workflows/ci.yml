@@ -26,6 +26,13 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+      - name: Install Linux texture and build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libepoxy-dev libx11-dev libavcodec-dev libavutil-dev libdrm-dev
       - run: flutter pub get
       - run: flutter analyze
-      - run: flutter test
+      - run: flutter build linux --debug --no-pub
+      - run: flutter test --no-pub
+        env:
+          WD_FFI_LIBRARY: ${{ github.workspace }}/target/debug/libwd_ffi.so

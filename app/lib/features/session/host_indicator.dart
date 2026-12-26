@@ -1,20 +1,128 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 
-import '../../core/state/session_store.dart';
+import '../../core/ffi/generated/api.dart' as api;
+import '../../core/theme/theme.dart';
+import 'exchange.dart';
+
+class CouchSlots extends StatelessWidget {
+  const CouchSlots(this.players, this.swap, {super.key});
+  final Map<int, String> players;
+  final void Function(int, int) swap;
+  @override
+  Widget build(BuildContext context) =>
+      Panel(heading: 'Couch Co-op', icon: Icons.sports_esports_outlined, [
+        chips([
+          for (int slot = 1; slot <= 4; slot++)
+            DragTarget<int>(
+              onWillAcceptWithDetails: (d) =>
+                  players.containsKey(slot) && d.data != slot,
+              onAcceptWithDetails: (d) => swap(d.data, slot),
+              builder: (c, over, _) {
+                final tile = Container(
+                  padding: const EdgeInsets.all(12),
+                  width: 152,
+                  decoration: BoxDecoration(
+                    color: colors(c).primary
+                        .withValues(alpha: over.isEmpty ? .08 : .3),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Row(
+                    children: [
+                      Text(
+                        'P$slot',
+                        style: TextStyle(
+                          color: colors(c).primary,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      space,
+                      Expanded(
+                        child: Text(
+                          players[slot] ?? 'Свободно',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+                return players.containsKey(slot)
+                    ? Draggable<int>(
+                        data: slot,
+                        feedback: Material(child: tile),
+                        child: tile,
+                      )
+                    : tile;
+              },
+            ),
+        ]),
+        gap,
+        OutlinedButton.icon(
+          icon: const Icon(Icons.swap_horiz),
+          label: const Text('Swap P1 ↔ P2'),
+          onPressed: players[1] != null && players[2] != null
+              ? () => swap(1, 2)
+              : null,
+        ),
+      ]);
+}
 
 class HostIndicator extends StatelessWidget {
-  const HostIndicator({super.key, required this.view, required this.onStop});
-  final StreamView view;
-  final VoidCallback onStop;
+  const HostIndicator(this.app, {super.key});
+  final Desktop app;
   @override
-  Widget build(BuildContext context) => ListTile(
-    leading: Icon(view.mic ? Icons.mic : Icons.mic_off),
-    title: Text(view.peer),
-    subtitle: Text(view.target),
-    trailing: IconButton(
-      onPressed: onStop,
-      icon: const Icon(Icons.stop_circle),
-      tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
-    ),
-  );
+  Widget build(BuildContext context) => FlowPage([
+    if (app.incoming.isEmpty)
+      Panel(heading: 'Нет сеансов', icon: Icons.cast, [
+        const Text(
+          'Подключитесь к партнёру или примите подключение на главной странице.',
+        ),
+        gap,
+        FilledButton(
+          onPressed: () => app.go(0),
+          child: const Text('К подключению'),
+        ),
+      ]),
+    for (final c in app.incoming)
+      Panel(
+        heading: app.name(c.peer),
+        icon: c.mic ? Icons.mic : Icons.mic_off,
+        action: badge(
+          c.paused
+              ? 'Ожидание'
+              : c.control
+              ? 'Управление'
+              : 'Наблюдатель',
+        ),
+        [
+          Text(app.label(c.target)),
+          if (c.control && !c.paused) Inbox(app, c),
+          gap,
+          chips([
+            if (c.canControl && !c.paused)
+              OutlinedButton(
+                onPressed: () => app.run(
+                  () => api.grantControl(sessionId: c.id, enabled: !c.control),
+                ),
+                child: Text(
+                  c.control ? 'Забрать управление' : 'Передать управление',
+                ),
+              ),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: colors(context).error,
+                foregroundColor: colors(context).onError,
+              ),
+              onPressed: () => app.platformEvent(MethodCall('kill', c.id)),
+              icon: const Icon(Icons.stop_circle),
+              label: const Text('Отключить'),
+            ),
+          ]),
+        ],
+      ),
+    if (app.incoming.isNotEmpty)
+      CouchSlots({
+        for (final c in app.incoming)
+          if (c.slot != null) int.parse(c.slot![1]): app.name(c.peer),
+      }, (a, b) => app.run(() => api.swapGamepadSlots(slotA: a, slotB: b))),
+  ]);
 }

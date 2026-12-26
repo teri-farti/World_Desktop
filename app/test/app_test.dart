@@ -1,10 +1,410 @@
-import 'package:flutter_test/flutter_test.dart';
-import 'package:world_desktop/main.dart';
+import 'dart:convert';
+import 'dart:io';
 
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:world_desktop/features/session/session.dart';
+import 'package:world_desktop/features/session/exchange.dart';
+import 'package:world_desktop/features/session/stream_view.dart';
+import 'package:world_desktop/features/audit_log/audit_log.dart';
+import 'package:world_desktop/main.dart';
+import 'package:world_desktop/core/theme/theme.dart';
+import 'package:world_desktop/features/auth/auth.dart';
+import 'package:world_desktop/features/contacts/contacts.dart';
+import 'package:world_desktop/features/controls/controls.dart';
+import 'package:world_desktop/features/doctor/doctor_screen.dart';
+import 'package:world_desktop/features/invites/invites.dart';
+import 'package:world_desktop/features/session/hud.dart';
+import 'package:world_desktop/features/session/host_indicator.dart';
+
+Widget wrap(Widget child) => MaterialApp(
+  theme: desktopTheme(true),
+  home: Scaffold(body: SingleChildScrollView(child: child)),
+);
 void main() {
-  testWidgets('starts without native services', (tester) async {
-    await tester.pumpWidget(const WorldDesktop());
-    await tester.pumpAndSettle();
-    expect(find.text('World Desktop'), findsOneWidget);
+  testWidgets(
+    'all pages fit phone, tablet and desktop without native services',
+    (t) async {
+      final app = Desktop();
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(WorldDesktop(controller: app));
+      for (final width in [360.0, 800.0, 1440.0]) {
+        t.view.physicalSize = Size(width, 760);
+        for (int i = 0; i < screens.length; i++) {
+          app.go(i);
+          await t.pumpAndSettle();
+          expect(t.takeException(), isNull, reason: '$i at $width');
+        }
+      }
+      expect(find.text('World Desktop'), findsOneWidget);
+    },
+  );
+  testWidgets('HUD reports actual loss, ABR and stage sum', (t) async {
+    final data = <String, dynamic>{
+      'telemetry': {
+        'capture_us': 1250,
+        'encode_us': 1750,
+        'rtt_us': 12000,
+        'jitter_us': 500,
+        'decode_us': 2000,
+        'render_us': 1000,
+        'bitrate_kbps': 6000,
+        'reason': 'PacketLoss',
+      },
+      'profile': {'codec': 'H264'},
+      'encoder': 'Nvenc',
+      'decoder': 'D3D11',
+      'loss': 32,
+      'history': <double>[10, 10],
+    };
+    await t.pumpWidget(wrap(TelemetryHud(data, expanded: true)));
+    expect(find.textContaining('100 FPS    18.0 мс'), findsOneWidget);
+    expect(find.text('ABR: Потери пакетов 3.2%'), findsOneWidget);
+    expect(find.text('Декодирование'), findsOneWidget);
+    await t.pumpWidget(wrap(TelemetryHud(data)));
+    expect(find.text('Декодирование'), findsNothing);
+  });
+  testWidgets('slots send one-based swap for buttons and drag', (t) async {
+    final calls = <(int, int)>[];
+    await t.pumpWidget(
+      wrap(CouchSlots(const {1: 'A', 2: 'B'}, (a, b) => calls.add((a, b)))),
+    );
+    await t.tap(find.text('Swap P1 ↔ P2'));
+    final drag = await t.startGesture(t.getCenter(find.text('B')));
+    await drag.moveTo(t.getCenter(find.text('A')));
+    await t.pump();
+    await drag.up();
+    await t.pump();
+    expect(calls, [(1, 2), (2, 1)]);
+  });
+  testWidgets('invite filters physical screens and scopes a timed pad', (
+    t,
+  ) async {
+    int ttl = 0;
+    Map<String, bool>? permissions;
+    await t.pumpWidget(
+      wrap(
+        InviteEditor(
+          const [
+            Source('Window', 123, 'Blender'),
+            Source('Physical', 1, 'Private'),
+          ],
+          (s, n, p) async {
+            expect(s.value, 123);
+            ttl = n;
+            permissions = p;
+          },
+        ),
+      ),
+    );
+    await t.tap(find.text('Цель'));
+    await t.pumpAndSettle();
+    expect(find.text('Private'), findsNothing);
+    await t.tap(find.text('Blender').last);
+    await t.pumpAndSettle();
+    for (final label in [
+      'Далее',
+      '15 мин',
+      'Далее',
+      'Геймпад',
+      'Создать код',
+    ]) {
+      await t.tap(find.text(label));
+      await t.pumpAndSettle();
+    }
+    expect(ttl, 900);
+    expect(permissions, {'gamepad': true, ...observer});
+  });
+  test('grants follow the target input backend and device tier', () {
+    const monitor = Source('VirtualDisplay', 2, 'Tablet');
+    final access = Access('OwnDevice', {
+      'mouse': true,
+      'keyboard': true,
+      'stylus': true,
+      'gyro': true,
+    });
+    final tablet = access.forTarget(monitor);
+    expect(tablet['stylus'], true);
+    expect(tablet['mouse'], false);
+    expect(tablet['keyboard'], Platform.isWindows);
+    expect(tablet['gyro'], false);
+    expect(
+      Access('GuestById', access.flags).forTarget(monitor)['stylus'],
+      false,
+    );
+    final seat = access.forTarget(const Source('Workspace', [0], 'Seat'));
+    expect(seat['keyboard'], true);
+    expect(seat['mouse'], true);
+    expect(seat['stylus'], false);
+  });
+  testWidgets('guest matrix isolates transfer flags and guard', (t) async {
+    final access = Access('GuestById');
+    await t.pumpWidget(
+      wrap(PermissionMatrix(access, const Source('Window', 1, 'test'))),
+    );
+    for (final k in ['clipboard_text', 'drag_drop', 'files']) {
+      final item = find.byKey(ValueKey(k));
+      await t.ensureVisible(item);
+      await t.pumpAndSettle();
+      await t.tap(item);
+      await t.pumpAndSettle();
+      if (k == 'drag_drop') expect(access.flags['files'], true);
+    }
+    expect(access.flags['clipboard_text'], true);
+    expect(access.flags['clipboard_images'], isNot(true));
+    expect(access.flags['drag_drop'], false);
+    final guard = t.widget<SwitchListTile>(
+      find.widgetWithText(SwitchListTile, 'Input Guard'),
+    );
+    expect(guard.value, true);
+    expect(guard.onChanged, isNull);
+  });
+  testWidgets('wd-doctor shows statuses and contextual remediation', (t) async {
+    await t.pumpWidget(
+      wrap(
+        const DoctorReport([
+          'Nvenc Available("ok")',
+          'GamepadBackend Missing("driver")',
+          'NatType Inconclusive("unknown")',
+        ]),
+      ),
+    );
+    for (final icon in [Icons.check_circle, Icons.cancel, Icons.info]) {
+      expect(find.byIcon(icon), findsOneWidget);
+    }
+    await t.tap(find.byTooltip('Открыть инструкцию').at(1));
+    await t.pumpAndSettle();
+    expect(find.textContaining('ViGEmBus'), findsOneWidget);
+  });
+  testWidgets('key replacement requires independent confirmation', (t) async {
+    await t.pumpWidget(wrap(KeyReview('ab' * 32, 'cd' * 32, 'ef' * 32)));
+    expect(find.textContaining('MITM'), findsOneWidget);
+    expect(t.widget<FilledButton>(find.byType(FilledButton)).onPressed, isNull);
+    await t.ensureVisible(find.byType(CheckboxListTile));
+    await t.pumpAndSettle();
+    await t.tap(find.byType(CheckboxListTile));
+    await t.pump();
+    expect(
+      t.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+      isNotNull,
+    );
+  });
+  testWidgets('landscape focus mode leaves the live texture attached', (
+    t,
+  ) async {
+    final desktop = Desktop()..go(2);
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(780, 360);
+    addTearDown(t.view.reset);
+    final live = Live(
+      '12' * 16,
+      '23' * 32,
+      {'Window': 2},
+      desktop.video,
+      failWithError,
+    )..texture = 42;
+    desktop.streams[live.id] = live;
+    await t.pumpWidget(WorldDesktop(controller: desktop));
+    await t.pumpAndSettle();
+    expect(find.byTooltip('К подключению'), findsOneWidget);
+    final initial = t.getSize(find.byType(Texture)).height;
+    await t.tap(find.byTooltip('Развернуть поток'));
+    await t.pumpAndSettle();
+    expect(find.byTooltip('К подключению'), findsNothing);
+    expect(t.getSize(find.byType(Texture)).height, greaterThan(initial));
+    expect(t.widget<Texture>(find.byType(Texture)).textureId, 42);
+    await t.tap(find.byTooltip('Показать навигацию'));
+    await t.pumpAndSettle();
+    expect(find.byTooltip('К подключению'), findsOneWidget);
+  });
+  testWidgets('a scoped native texture switches to physical pixels', (t) async {
+    final desktop = Desktop();
+    final live = Live(
+      '01' * 16,
+      '02' * 32,
+      {'Window': 7},
+      desktop.video,
+      failWithError,
+      permissions: observer,
+    )..texture = 1234;
+    desktop.streams[live.id] = live;
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: Sessions(desktop))));
+    await t.pumpAndSettle();
+    expect(t.widget<Texture>(find.byType(Texture)).textureId, 1234);
+    expect(find.byTooltip('Ввод'), findsNothing);
+    expect(find.byTooltip('Лазер'), findsOneWidget);
+    await t.tap(find.text('Fit'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('1:1'));
+    await t.pumpAndSettle();
+    expect(
+      t.widget<Texture>(find.byType(Texture)).filterQuality,
+      FilterQuality.none,
+    );
+    await t.pumpWidget(const SizedBox());
+    await desktop.close();
+  });
+  testWidgets(
+    'file drops require the active grant, both file flags and a receiver',
+    (t) async {
+      final desktop = Desktop()..go(2);
+      final live =
+          Live(
+              '12' * 16,
+              '34' * 32,
+              {'Window': 2},
+              desktop.video,
+              failWithError,
+              permissions: {'files': true, 'drag_drop': false},
+            )
+            ..control = true
+            ..texture = 1;
+      expect(acceptsDrop(live), isFalse);
+      live.permissions['drag_drop'] = true;
+      live.control = false;
+      expect(acceptsDrop(live), isFalse);
+      live.control = true;
+      desktop.streams[live.id] = live;
+      await t.pumpWidget(MaterialApp(home: Scaffold(body: Sessions(desktop))));
+      await desktop.platformEvent(
+        const MethodCall('drop', ['/home/test/export.csv']),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('/home/test/export.csv'), findsOneWidget);
+      expect(find.text(desktop.name(live.peer)), findsNWidgets(2));
+      await t.tap(find.text('Отмена'));
+      await t.pumpAndSettle();
+      expect(find.text('Кому передать файлы?'), findsNothing);
+      await t.pumpWidget(const SizedBox());
+      await desktop.close();
+      expect(acceptsDrop(live), isFalse);
+    },
+  );
+  test('late surface feedback stays with its own frame and encoder', () {
+    final live = Live('12', '34', {'Window': 2}, {}, failWithError);
+    Json packet(int n) => {
+      'telemetry': {'frame': n},
+      'encoder': 'enc$n',
+      'texture': 1,
+    };
+    live.sample(packet(1));
+    live.sample(packet(2));
+    live.sample({
+      'telemetry': {'frame': 1, 'render_us': 1320},
+      'presented': 1,
+    });
+    live.refresh = -300000;
+    live.sample(packet(3));
+    expect(live.hud.value['encoder'], 'enc1');
+    expect(live.hud.value['telemetry']['render_us'], 1320);
+    live.dispose();
+  });
+  testWidgets('active host, co-op and clipboard on small screens', (t) async {
+    final d = Desktop()
+      ..hosting = true
+      ..pin = '12345678';
+    d.incoming = [
+      Connection({
+        'session': {
+          'id': List.filled(16, 5),
+          'client': List.filled(32, 8),
+          'scope': {
+            'permissions': {'mouse': true, 'clipboard_text': true},
+            'target': {'Window': 456},
+          },
+          'slot': 'P1',
+        },
+        'controlling': true,
+        'suspended': false,
+        'microphone': false,
+      }),
+    ];
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(360, 780);
+    addTearDown(t.view.reset);
+    await t.pumpWidget(WorldDesktop(controller: d));
+    await t.pumpAndSettle();
+    d.go(2);
+    await t.pumpAndSettle();
+    expect(find.text('Забрать управление'), findsOneWidget);
+    expect(find.text('Текст сеанса'), findsOneWidget);
+    expect(find.text('P1'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+  test('compact ticket is lossless and audit CSV quotes names', () {
+    final ticket = Ticket('ab' * 32, 'Blender', DateTime.utc(2040));
+    final compact = Uri.parse(ticket.link('ff' * 32)).pathSegments.single;
+    expect(hex(base64Url.decode('$compact=')), ticket.code);
+    expect(
+      csv([
+        {
+          'index': 1,
+          'digest': [1],
+          'record': {
+            'peer': [1],
+            'session': [2],
+            'event': {
+              'File': {'name': 'one,two'},
+            },
+            'at_unix_ms': 1234,
+          },
+        },
+      ]),
+      contains('""one,two""'),
+    );
+  });
+  test('maps USB keyboard events in release without debugName', () {
+    expect(scanCode(PhysicalKeyboardKey.controlLeft), 29);
+    expect(scanCode(PhysicalKeyboardKey.keyZ), 44);
+    expect(scanCode(PhysicalKeyboardKey.space), 57);
+  });
+  test(
+    'preferences round-trip preserves profile without retaining access',
+    () async {
+      final folder = await Directory.systemTemp.createTemp('wd-prefs-');
+      addTearDown(() => folder.delete(recursive: true));
+      final desktop = Desktop()
+        ..folder = folder
+        ..dark = false
+        ..hotkey = 'T'
+        ..pin = '56789012'
+        ..credential = 'invite-secret';
+      desktop.video['fps'] = 144;
+      desktop.video['width'] = -1;
+      desktop.pen['dead'] = 5.0;
+      desktop.pen['gyro'] = 'mouse';
+      desktop.autoAccept.add('secret-peer');
+      desktop.layout = parseLayout(
+        '[{"kind":"stick","x":0.1,"y":0.8,"code":"0","label":"L","toggle":false}]',
+      );
+      await desktop.flushPreferences();
+      desktop.savePreferences();
+      await desktop.close();
+      final saved = await File('${folder.path}/preferences.json')
+          .readAsString();
+      for (final secret in ['56789012', 'invite-secret', 'secret-peer']) {
+        expect(saved, isNot(contains(secret)));
+      }
+      final fresh = Desktop()..folder = folder;
+      await fresh.restorePreferences();
+      expect(fresh.autoAccept, isEmpty);
+      expect(fresh.hotkey, 'T');
+      expect(fresh.dark, isFalse);
+      expect(fresh.video['width'], 1280);
+      expect(fresh.video['fps'], 144);
+      expect(fresh.pen['dead'], .5);
+      expect(fresh.pen['gyro'], 'mouse');
+      expect(fresh.layout.single['kind'], 'stick');
+      await fresh.close();
+    },
+  );
+  test('invalid layout cannot escape the viewport', () {
+    expect(
+      () => parseLayout('[{"kind":"stick","x":2}]'),
+      throwsFormatException,
+    );
   });
 }
+
+void failWithError(Object error) => fail(error.toString());

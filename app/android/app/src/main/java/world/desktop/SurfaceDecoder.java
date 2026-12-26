@@ -19,6 +19,7 @@ public final class SurfaceDecoder implements AutoCloseable {
     private final Runnable poll = this::drain;
     private String session;
     private boolean closed;
+    public boolean hardware() { return decoder.getCodecInfo().isHardwareAccelerated(); }
     private long drainUntil;
     private long lastPts;
     private native boolean bind(String session, long texture);
@@ -43,11 +44,12 @@ public final class SurfaceDecoder implements AutoCloseable {
         session = id;
     }
 
-    public SurfaceDecoder(String mime, int w, int h, Surface surface, Runnable onResume)
+    public SurfaceDecoder(String mime, int w, int h, int fps, Surface surface, Runnable onResume)
             throws IOException {
         requestIdr = onResume;
         MediaFormat format = MediaFormat.createVideoFormat(mime, w, h);
         format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
+        format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
         format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16 * 1024 * 1024);
         decoder = MediaCodec.createDecoderByType(mime);
         outputThread.start();
@@ -74,7 +76,9 @@ public final class SurfaceDecoder implements AutoCloseable {
     public synchronized boolean push(byte[] unit, long frame, boolean keyframe) {
         if (closed || session == null) return false;
         int slot = decoder.dequeueInputBuffer(2000);
-        if (slot < 0) return false;
+        // A transiently busy decoder should drop a frame, not end the session.
+        // The current wire format always supplies independent access units.
+        if (slot < 0) return true;
         ByteBuffer b = decoder.getInputBuffer(slot);
         long pts = Math.max(lastPts + 1, System.nanoTime() / 1000);
         lastPts = pts;

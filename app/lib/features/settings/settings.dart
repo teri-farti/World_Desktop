@@ -1,6 +1,95 @@
-abstract interface class SettingsController {
-  void setVideo(String codec, int fps, int kbps, bool adaptive);
-  void setAudio(bool aec, bool rnnoise, bool pushToTalk);
-  void setWakeRelay(String? deviceId);
-  void requireVerifiedPeer(bool enabled);
+import '../../core/theme/theme.dart';
+
+class Settings extends StatelessWidget {
+  const Settings(this.app, {super.key});
+  final Desktop app;
+  @override
+  Widget build(BuildContext context) {
+    final v = app.video;
+    void set(String key, dynamic value) {
+      v[key] = value;
+      app.savePreferences();
+      app.update();
+    }
+
+    return FlowPage([
+      Panel(heading: 'Профиль хоста', icon: Icons.videocam_outlined, [
+        const Text('Для новых подключений и виртуальных мониторов'),
+        gap,
+        Row(
+          children: [
+            for (final k in ['width', 'height'])
+              Expanded(
+                child: field(
+                  k == 'width' ? 'Ширина' : 'Высота',
+                  v[k].toString(),
+                  (s) => set(k, int.tryParse(s) ?? 0),
+                ),
+              ),
+          ],
+        ),
+        gap,
+        choices(
+          {
+            for (final n in [30, 60, 90, 120, 144, 240]) n: '$n Гц',
+          },
+          v['fps'] as int,
+          (n) => set('fps', n),
+        ),
+        gap,
+        choices(
+          const {'H264': 'H.264', 'Hevc': 'HEVC', 'Av1': 'AV1'},
+          v['codec'] as String,
+          (s) => set('codec', s),
+        ),
+        gap,
+        picker<String>(
+          'Энкодер',
+          const {
+            'nvenc': 'NVENC',
+            'amf': 'AMF',
+            'qsv': 'QSV',
+            'vaapi': 'VA-API',
+            'software': 'Software',
+          },
+          v['backend'],
+          (s) => set('backend', s),
+        ),
+        gap,
+        field(
+          'Лимит • кбит/с',
+          v['max_kbps'].toString(),
+          (s) => set('max_kbps', int.tryParse(s) ?? 0),
+        ),
+        for (final e in const {
+          'adaptive': 'Адаптивный битрейт',
+          'software_fallback': 'Резервный программный кодек',
+        }.entries)
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: v[e.key],
+            title: Text(e.value),
+            onChanged: (b) => set(e.key, b),
+          ),
+        choices(
+          const {'420': '4:2:0', '444': '4:4:4'},
+          v['chroma'] as String,
+          (s) => set('chroma', s),
+        ),
+        if ([
+          'width',
+          'height',
+        ].any((key) => v[key] < 64 || v[key] > 8192 || v[key] % 2 != 0))
+          Text(
+            'Нужны чётные размеры от 64 до 8192 пикселей',
+            style: TextStyle(color: colors(context).error),
+          ),
+        if (v['max_kbps'] < 128 || v['max_kbps'] > 500000)
+          Text(
+            'Лимит должен быть от 128 до 500 000 кбит/с',
+            style: TextStyle(color: colors(context).error),
+          ),
+      ]),
+    ]);
+  }
 }

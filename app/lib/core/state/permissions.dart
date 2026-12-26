@@ -1,23 +1,128 @@
-enum Tier { ownDevice, closeFriend, friend, guestById }
+import 'dart:convert';
+import 'dart:io';
 
-enum Right {
-  keyboard,
-  mouse,
-  stylus,
-  gyro,
-  gamepad,
-  pointer,
-  annotate,
-  requestControl,
-  clipboardText,
-  clipboardImages,
-  files,
-  dragDrop,
-  audio,
-  microphone,
-  launchApp,
-  transferWindow,
-  wake,
-  power,
-  bypassInputGuard,
+typedef Json = Map<String, dynamic>;
+
+String hex(List bytes) =>
+    bytes.map((v) => (v as int).toRadixString(16).padLeft(2, '0')).join();
+List<int> unhex(String key) {
+  if (!RegExp(r'^(?:[0-9a-fA-F]{2})+$').hasMatch(key))
+    throw const FormatException('Нужен hex-код');
+  return [
+    for (int i = 0; i < key.length; i += 2)
+      int.parse(key.substring(i, i + 2), radix: 16),
+  ];
+}
+
+String shortId(String id) => id.length <= 14
+    ? id
+    : '${id.substring(0, 7)}…${id.substring(id.length - 5)}';
+const groups = {
+  'OwnDevice': 'Мои устройства',
+  'CloseFriend': 'Близкие друзья',
+  'Friend': 'Друзья',
+};
+const inputFlags = ['keyboard', 'mouse', 'stylus', 'gyro', 'gamepad'];
+const observer = {'pointer': true, 'annotate': true, 'request_control': true};
+const rights = {
+  'Ввод': {
+    'keyboard': 'Клавиатура',
+    'mouse': 'Мышь',
+    'gamepad': 'Геймпад',
+    'stylus': 'Стилус',
+    'gyro': 'Гироскоп',
+  },
+  'Наблюдение': {
+    'pointer': 'Лазерная указка',
+    'annotate': 'Пометки',
+    'request_control': 'Запросить управление',
+  },
+  'Обмен': {
+    'clipboard_text': 'Текст',
+    'clipboard_images': 'Картинки',
+    'files': 'Файлы',
+    'drag_drop': 'Drag-and-Drop файлов',
+  },
+  'Сеанс': {
+    'audio': 'Звук',
+    'microphone': 'Микрофон',
+    'wake': 'Wake-on-LAN',
+    'launch_app': 'Запуск приложений',
+    'transfer_window': 'Перенос окон',
+  },
+};
+
+class Source {
+  const Source(this.kind, this.value, this.name);
+  final String kind, name;
+  final Object value;
+  Json get wire => {kind: value};
+  String get key => jsonEncode(wire);
+  String scope(Map<String, bool> permissions) =>
+      jsonEncode({'target': wire, 'permissions': permissions});
+  bool get guest => kind != 'Physical';
+  bool get seat => kind == 'Workspace';
+  bool get pad => !seat;
+  bool get virtual => kind == 'VirtualDisplay';
+  bool get desktopInput =>
+      seat || (Platform.isWindows && (kind == 'Window' || kind == 'Game'));
+}
+
+class Access {
+  Access(this.tier, [Map<String, bool> initial = observer])
+    : flags = {...initial};
+  final String tier;
+  final Map<String, bool> flags;
+  bool get restricted => tier == 'Friend' || tier == 'GuestById';
+  bool tablet(Source s) => s.virtual && tier == 'OwnDevice';
+  bool supports(Source s, String key) => switch (key) {
+    'keyboard' =>
+      s.desktopInput ||
+          (Platform.isWindows && tablet(s) && flags['stylus'] == true),
+    'mouse' => s.desktopInput,
+    'stylus' => tablet(s),
+    'gyro' =>
+      flags['mouse'] == true && s.desktopInput ||
+          flags['gamepad'] == true && s.pad,
+    'gamepad' => s.pad,
+    'launch_app' => s.seat,
+    'transfer_window' => s.virtual && tier != 'GuestById',
+    'wake' => !restricted,
+    _ => true,
+  };
+  void toggle(String k, bool on) {
+    flags[k] = on;
+    if (k == 'drag_drop' && on) flags['files'] = true;
+    if (k == 'files' && !on) flags['drag_drop'] = false;
+  }
+
+  Map<String, bool> forTarget(Source s) => {
+    ...flags,
+    if (restricted) ...{'bypass_input_guard': false, 'wake': false},
+    for (final key in flags.keys)
+      if (!supports(s, key)) key: false,
+    if (flags['files'] != true) 'drag_drop': false,
+  };
+}
+
+class Connection {
+  Connection(Json row)
+    : id = hex(row['session']['id']),
+      peer = hex(row['session']['client']),
+      target = row['session']['scope']['target'],
+      permissions = row['session']['scope']['permissions'],
+      slot = row['session']['slot'],
+      control = row['controlling'],
+      paused = row['suspended'],
+      mic = row['microphone'];
+  final String id, peer;
+  final String? slot;
+  final bool control, paused, mic;
+  final Json target, permissions;
+  bool get canControl => [
+    ...inputFlags,
+    'files',
+    'clipboard_text',
+    'clipboard_images',
+  ].any((f) => permissions[f] == true);
 }
