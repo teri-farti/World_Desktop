@@ -1,4 +1,3 @@
-#!/usr/bin/env sh
-set -eu
-cd "$(dirname "$0")/.."
-cargo build --workspace --locked --release --features "${1:-linux}"
+#!/usr/bin/env bash
+set -euo pipefail
+exec python3 "$(dirname "$0")/build.py" "${1:-linux}"

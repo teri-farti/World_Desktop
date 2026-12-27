@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+base=$(dirname "$(readlink -f "$0")")
+state=${XDG_STATE_HOME:-"$HOME/.local/state"}/world-desktop
+if [ ! -f "$state/doctor-v1" ]; then
+    mkdir -p "$state"
+    if command -v zenity >/dev/null; then
+        if "$base/wd-doctor" | zenity --text-info --title="World Desktop diagnostics" --width=780 --height=500; then
+            touch "$state/doctor-v1"
+        fi
+    else
+        "$base/wd-doctor" && touch "$state/doctor-v1"
+    fi
+fi
+exec "$base/world_desktop" "$@"

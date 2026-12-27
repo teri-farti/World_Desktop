@@ -1,8 +1,14 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+val keys = Properties()
+val keyFile = rootProject.file(System.getenv("WD_KEY_PROPERTIES") ?: "key.properties")
+if (keyFile.exists()) keyFile.inputStream().use { keys.load(it) }
 
 android {
     namespace = "world.desktop"
@@ -33,9 +39,19 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (keyFile.exists()) create("upload") {
+            storeFile = rootProject.file(keys.getProperty("storeFile"))
+            storePassword = keys.getProperty("storePassword")
+            keyAlias = keys.getProperty("keyAlias")
+            keyPassword = keys.getProperty("keyPassword")
+        }
+    }
     buildTypes {
         release {
-            proguardFiles("proguard-rules.pro")
+            signingConfig = signingConfigs.findByName("upload")
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
 }
@@ -47,6 +63,9 @@ val nativeBuild = tasks.register<Exec>("buildWdFfi") {
     commandLine(System.getenv("PYTHON") ?: "python", rootProject.file("build_rust.py"), home, profile)
 }
 tasks.named("preBuild") { dependsOn(nativeBuild) }
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    doFirst { check(keyFile.isFile) { "Configure android/key.properties before signing" } }
+}
 
 kotlin {
     compilerOptions {

@@ -1,0 +1,4 @@
+storeFile=/absolute/path/upload.jks
+storePassword=replace
+keyAlias=upload
+keyPassword=replace

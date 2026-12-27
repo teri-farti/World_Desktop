@@ -1,0 +1,11 @@
+[Unit]
+Description=World Desktop
+PartOf=graphical-session.target
+After=graphical-session-pre.target
+
+[Service]
+ExecStart=/usr/bin/world-desktop
+Restart=on-failure
+
+[Install]
+WantedBy=graphical-session.target

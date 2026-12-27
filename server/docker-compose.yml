@@ -1,0 +1,68 @@
+x-private: &private
+  restart: unless-stopped
+  logging:
+    driver: none
+  security_opt: [no-new-privileges:true]
+
+services:
+  signaling:
+    <<: *private
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    read_only: true
+    cap_drop: [ALL]
+    environment:
+      WD_BIND: 0.0.0.0:8080
+      WD_ROUTE_TTL_SECONDS: ${WD_ROUTE_TTL_SECONDS:-60}
+      WD_MAX_ENVELOPE_BYTES: ${WD_MAX_ENVELOPE_BYTES:-65536}
+      WD_TURN_SECRET: ${WD_TURN_SECRET:?set a random TURN secret}
+      WD_STUN_URI: stun:${WD_DOMAIN:?set WD_DOMAIN}:3478
+      WD_TURN_URI: turn:${WD_DOMAIN}:3478
+
+  caddy:
+    <<: *private
+    image: caddy:2-alpine
+    environment:
+      WD_DOMAIN: ${WD_DOMAIN}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+    depends_on: [signaling]
+
+  coturn:
+    <<: *private
+    image: coturn/coturn:4.6.3
+    network_mode: host
+    command:
+      - -n
+      - --listening-port=3478
+      - --min-port=49160
+      - --max-port=49200
+      - --realm=${WD_DOMAIN}
+      - --external-ip=${WD_PUBLIC_IP:?set public IPv4}
+      - --use-auth-secret
+      - --static-auth-secret=${WD_TURN_SECRET}
+      - --no-cli
+      - --no-tls
+      - --no-dtls
+      - --no-multicast-peers
+      - --no-tcp-relay
+      - --no-stdout-log
+      - --log-file=/dev/null
+      - --simple-log
+      - --pidfile=/tmp/turn.pid
+      - --userdb=:memory:
+      - --total-quota=40
+      - --denied-peer-ip=0.0.0.0-0.255.255.255
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=100.64.0.0-100.127.255.255
+      - --denied-peer-ip=127.0.0.0-127.255.255.255
+      - --denied-peer-ip=169.254.0.0-169.254.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
+      - --denied-peer-ip=::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+
+volumes:
+  certificates: {}

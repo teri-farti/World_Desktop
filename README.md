@@ -132,6 +132,20 @@ Set `WD_FFI_LIBRARY` to the absolute path of the built desktop library to includ
 
 ---
 
+## Release builds
+
+Install the prerequisites in [the packaging guide](docs/RELEASE.md), including Python 3, Flutter, Rust and the bridge generators. From the repository root run the command for your host.
+
+| Output | Command |
+| --- | --- |
+| Windows x64 portable ZIP and Inno Setup | `pwsh -File scripts/build.ps1 windows` |
+| Linux x64 or arm64 AppImage and Debian package | `bash scripts/build.sh linux` |
+| Signed ARMv7 and ARM64 APKs and AAB | `bash scripts/build.sh android` or `pwsh -File scripts/build.ps1 android` |
+| Signaling binary | `bash scripts/build.sh server` |
+| Regenerate bindings only | `bash scripts/build.sh bridge` or `pwsh -File scripts/build.ps1 bridge` |
+
+Client artifacts go to `dist/`. For a tablet, authorize USB debugging and run `bash scripts/usb-tablet-connect.sh 7777` or `pwsh -File scripts/usb-tablet-connect.ps1 7777`. Connect to `127.0.0.1:7777` over USB. See [self-hosted signaling](server/README.md) for Docker Compose and TLS.
+
 ## Support my projects
 
 If you want to support the development, here are my crypto addresses:

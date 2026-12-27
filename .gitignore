@@ -1,4 +1,7 @@
 /target/
+/dist/
+*.p12
+*.pfx
 **/.dart_tool/
 **/build/
 **/.flutter-plugins*

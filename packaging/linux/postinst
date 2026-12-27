@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+for group in wd-input render; do
+    getent group "$group" >/dev/null || groupadd --system "$group"
+done
+if ! getent passwd wd-seat-1 >/dev/null; then
+    useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin wd-seat-1
+fi
+if [ "$(id -Gn wd-seat-1)" != wd-seat-1 ] || ! getent passwd wd-seat-1 | grep -q '/nologin$'; then
+    echo "wd-seat-1 must have a private primary group, no supplementary groups and a nologin shell" >&2
+    exit 1
+fi
+if [ -d /run/systemd/system ]; then systemctl daemon-reload; fi
+if [ -S /run/udev/control ]; then
+    udevadm control --reload-rules
+    modprobe uinput || echo "Load uinput on the host before connecting" >&2
+    udevadm trigger --action=add --subsystem-match=misc --sysname-match=uinput
+    udevadm trigger --action=change --subsystem-match=drm --sysname-match='renderD*'
+fi

@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | Windows x64 | Visual Studio с Desktop development with C++, Windows SDK, CMake, Media Foundation | `flutter build windows --debug` |
 | Linux x64 | Clang, CMake, Ninja, pkg-config, GTK 3, X11, libepoxy, Secret Service. Для DMA-BUF нужны также заголовки libavcodec, libavutil, libdrm и драйвер VA-API | `flutter build linux --debug` |
-| Android arm64, API 30+ | JDK 17+, Android SDK, NDK, Python 3 и `rustup target add aarch64-linux-android` | `flutter build apk --debug --target-platform android-arm64` |
+| Android ARMv7 и ARM64, API 30+ | JDK 17+, Android SDK, NDK, Python 3, cargo-ndk 4.1.2 и `rustup target add aarch64-linux-android armv7-linux-androideabi` | `flutter build apk --debug --target-platform android-arm64` |
 
 Gradle запускает [build_rust.py](android/build_rust.py) до сборки APK. Для отдельного NDK задайте `ANDROID_NDK_HOME`, для нестандартного пути Python задайте `PYTHON`. На ПК распространяйте весь каталог сборки с данными Flutter и библиотекой Rust.
 

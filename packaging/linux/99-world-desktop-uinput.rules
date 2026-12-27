@@ -1,0 +1,2 @@
+SUBSYSTEM=="misc", KERNEL=="uinput", GROUP="wd-input", MODE="0660"
+SUBSYSTEM=="drm", KERNEL=="renderD[0-9]*", GROUP="render", MODE="0660"

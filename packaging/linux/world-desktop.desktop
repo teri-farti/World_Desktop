@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=World Desktop
+Exec=world-desktop
+Icon=world-desktop
+Categories=Network;RemoteAccess;
+Terminal=false

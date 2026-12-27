@@ -1,0 +1,24 @@
+{
+    admin off
+    log {
+        output discard
+    }
+}
+
+{$WD_DOMAIN} {
+    @api {
+        method POST
+        path /v1/register /v1/send /v1/receive /v1/ice
+    }
+    handle @api {
+        request_body {
+            max_size 1MB
+        }
+        reverse_proxy signaling:8080 {
+            header_up -X-Forwarded-For
+            header_up -X-Real-IP
+            header_up -Forwarded
+        }
+    }
+    respond 404
+}

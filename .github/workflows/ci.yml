@@ -1,5 +1,10 @@
 name: Core and Flutter
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -16,6 +21,12 @@ jobs:
       - run: ./scripts/check.ps1
         shell: pwsh
       - run: python -m compileall -q drivers/linux-seat
+      - if: runner.os == 'Linux'
+        run: |
+          bash -n packaging/linux/package.sh
+          docker compose --env-file server/.env.example -f server/docker-compose.yml config -q
+        env:
+          WD_TURN_SECRET: ci-placeholder-do-not-use-for-deployment
   flutter:
     runs-on: ubuntu-latest
     defaults:

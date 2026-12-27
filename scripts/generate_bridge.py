@@ -1,9 +1,11 @@
 """Regenerate the Flutter bridge from the repository root with FRB 2.11.1."""
 from pathlib import Path
+import os
 import subprocess
 
 root = Path(__file__).resolve().parents[1]
-subprocess.run(["flutter_rust_bridge_codegen", "generate"], cwd=root / "app", check=True)
+subprocess.run(["flutter_rust_bridge_codegen", "generate"], cwd=root / "app", check=True,
+               env=dict(os.environ, RUSTC_BOOTSTRAP="wd_ffi"))
 file = root / "core/wd-ffi/src/frb_generated.rs"
 src = file.read_text(encoding="utf-8")
 # The generator emits a panic for Rust -> Dart serialization of the sink itself.

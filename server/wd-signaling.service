@@ -1,0 +1,24 @@
+[Unit]
+Description=World Desktop signaling relay
+After=network.target
+
+[Service]
+DynamicUser=yes
+ExecStart=/usr/local/bin/wd-signaling
+EnvironmentFile=/etc/world-desktop/signaling.env
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+CapabilityBoundingSet=
+StandardOutput=null
+StandardError=null
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
