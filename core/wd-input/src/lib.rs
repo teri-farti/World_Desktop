@@ -29,7 +29,7 @@ mod ds4;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use ds4::DualShock;
+pub use ds4::{ConfiguredDualShock, DualShock};
 #[cfg(windows)]
 pub use windows::*;
 #[cfg(target_os = "linux")]
@@ -109,6 +109,7 @@ fn guest_cannot_bypass() {
         SystemAction::CtrlShiftEsc,
         SystemAction::AltTab,
         SystemAction::WinX,
+        SystemAction::CtrlAltDel,
         SystemAction::Uac,
     ] {
         assert!(blocked(Tier::GuestById, &rights, action));
@@ -205,6 +206,11 @@ pub struct Motion {
     fraction: [f32; 2],
 }
 impl Motion {
+    /// Preserve device calibration, discard momentum and fractional pixels.
+    pub fn reset_tracking(&mut self) {
+        self.filtered = [0.; 3];
+        self.fraction = [0.; 2];
+    }
     pub fn calibrate(&mut self, samples: &[[f32; 3]]) -> Result<(), Error> {
         if samples.is_empty()
             || samples
@@ -464,6 +470,79 @@ mod tests {
                 .is_err()));
         }
     }
+    #[test]
+    fn stillness_after_reset_does_not_move_the_pointer() {
+        let mut m = Motion::default();
+        m.calibrate(&[[0.1; 3]; 32]).unwrap();
+        let profile = wd_protocol::GyroProfile {
+            target: GyroTarget::RelativeMouse,
+            sensitivity: 1000.,
+            smoothing: 0.9,
+        };
+        m.process([1.; 3], [0.; 3], 0.01, &profile).unwrap();
+        m.reset_tracking();
+        for _ in 0..12000 {
+            assert_eq!(
+                m.process([0.1; 3], [0., 0., 9.81], 0.005, &profile)
+                    .unwrap(),
+                Input::Mouse {
+                    dx: 0,
+                    dy: 0,
+                    buttons: 0
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn focus_loss_releases_held_input_on_original_sink() {
+        #[derive(Default)]
+        struct Sink(bool, Vec<Input>);
+        impl SeatSink for Sink {
+            fn focused(&self, t: &Target) -> bool {
+                self.0 && *t == Target::Window(7)
+            }
+            fn emit(&mut self, e: Input) -> Result<(), Error> {
+                self.1.push(e);
+                Ok(())
+            }
+        }
+        let mut route = Routed {
+            sink: Sink(true, vec![]),
+            guard: Guard::default(),
+        };
+        let rights = Permissions {
+            keyboard: true,
+            mouse: true,
+            ..Default::default()
+        };
+        let key = |down| Input::Key { scan: 30, down };
+        let button = |buttons| Input::Mouse {
+            dx: 0,
+            dy: 0,
+            buttons,
+        };
+        for e in [key(true), button(1)] {
+            route
+                .inject_checked(Tier::GuestById, &Target::Window(7), &rights, e)
+                .unwrap();
+        }
+        route.sink.0 = false;
+        assert_eq!(
+            route.inject_checked(Tier::GuestById, &Target::Window(7), &rights, button(2)),
+            Err(Error::Denied)
+        );
+        assert_eq!(route.sink.1, [key(true), button(1), key(false), button(0)]);
+        assert!(blocked(
+            Tier::OwnDevice,
+            &Permissions {
+                bypass_input_guard: true,
+                ..Default::default()
+            },
+            SystemAction::Uac
+        ));
+    }
+
     #[test]
     fn calibrated_mouse() {
         let mut m = Motion::default();

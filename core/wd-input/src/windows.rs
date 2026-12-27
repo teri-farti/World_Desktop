@@ -212,9 +212,9 @@ pub struct TabletSink {
     monitor: usize,
     // Keep key releases paired with the original recipient across focus changes.
     shortcuts: Option<(WindowSink, std::collections::HashSet<u16>)>,
-    worker: std::sync::mpsc::SyncSender<Option<Pen>>,
-    result: std::sync::mpsc::Receiver<Result<(), Error>>,
+    worker: std::sync::mpsc::SyncSender<PenRequest>,
 }
+type PenRequest = (Option<Pen>, std::sync::mpsc::Sender<Result<(), Error>>);
 fn desktop_available() -> bool {
     use windows_sys::Win32::System::StationsAndDesktops::*;
     unsafe {
@@ -247,11 +247,10 @@ impl TabletSink {
     pub fn new(display: u64, monitor: u64) -> Result<Self, Error> {
         let monitor = monitor as usize;
         monitor_rect(monitor)?;
-        let (tx, rx) = std::sync::mpsc::sync_channel::<Option<Pen>>(1);
-        let (done, result) = std::sync::mpsc::channel();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<PenRequest>(1);
         std::thread::spawn(move || {
             let mut device = None;
-            while let Ok(event) = rx.recv() {
+            while let Ok((event, done)) = rx.recv() {
                 let status = if let Some(pen) = event {
                     (|| {
                         if !desktop_available() {
@@ -261,7 +260,10 @@ impl TabletSink {
                         if device.is_none() {
                             device = Some(Digitizer::open().map_err(|_| Error::Disconnected)?)
                         }
-                        device.as_mut().unwrap().write(&pen, rect)
+                        device
+                            .as_mut()
+                            .ok_or(Error::Disconnected)?
+                            .write(&pen, rect)
                     })()
                 } else {
                     device = None;
@@ -277,7 +279,6 @@ impl TabletSink {
             monitor,
             shortcuts: None,
             worker: tx,
-            result,
         })
     }
 
@@ -365,8 +366,11 @@ impl SeatSink for TabletSink {
             } => None,
             _ => return Err(Error::Denied),
         };
-        self.worker.send(p).map_err(|_| Error::Disconnected)?;
-        self.result
+        let (done, result) = std::sync::mpsc::channel();
+        self.worker
+            .try_send((p, done))
+            .map_err(|_| Error::Disconnected)?;
+        result
             .recv_timeout(std::time::Duration::from_secs(1))
             .map_err(|_| Error::Disconnected)?
     }

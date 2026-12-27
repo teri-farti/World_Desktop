@@ -92,9 +92,9 @@ fn backend() -> ResultOf<Box<dyn wd_input::GamepadBackend>> {
     {
         if let Some(path) = std::env::var_os("WD_VIGEM_CLIENT") {
             // Host configuration must point to an approved ViGEmClient DLL.
-            return Ok(Box::new(
-                unsafe { wd_input::DualShock::open(std::path::Path::new(&path)) }.map_err(error)?,
-            ));
+            return Ok(Box::new(unsafe {
+                wd_input::ConfiguredDualShock::new(path.into())
+            }));
         }
         Ok(Box::<wd_input::ViGEmBus>::default())
     }

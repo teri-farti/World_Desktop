@@ -464,11 +464,108 @@ mod tests {
             Ok(())
         }
     }
-    #[cfg(windows)]
-    type Pads = wd_input::ViGEmBus;
-    #[cfg(target_os = "linux")]
-    type Pads = wd_input::Uinput;
-    #[cfg(any(windows, target_os = "linux"))]
+    #[derive(Default, Clone)]
+    struct Pads(std::sync::Arc<std::sync::Mutex<Vec<(wd_input::Slot, wd_input::GamepadState)>>>);
+    impl wd_input::GamepadBackend for Pads {
+        fn attach(&mut self, _: wd_input::Slot) -> Result<(), wd_input::Error> {
+            Ok(())
+        }
+        fn detach(&mut self, _: wd_input::Slot) -> Result<(), wd_input::Error> {
+            Ok(())
+        }
+        fn report(
+            &mut self,
+            slot: wd_input::Slot,
+            state: &wd_input::GamepadState,
+        ) -> Result<(), wd_input::Error> {
+            self.0.lock().unwrap().push((slot, state.clone()));
+            Ok(())
+        }
+    }
+    #[test]
+    fn four_players_swap_under_load_then_resume_neutral() {
+        use wd_input::{GamepadState, Input, Slot::*, SLOTS};
+        let b = Identity::generate();
+        let dir = tempfile::tempdir().unwrap();
+        let log = wd_audit::Journal::open(dir.path().join("audit"), Store::default()).unwrap();
+        let pads = Pads::default();
+        let mut host = Host::new(b.id, HostPin::new(b"123456").unwrap(), pads.clone(), log);
+        let mut trust = Trust(Store::default());
+        let players = SLOTS.map(|slot| {
+            let a = Identity::generate();
+            trust.approve(a.id, None, a.public()).unwrap();
+            let mut x = Exchange::new(a.id, b.id, true).unwrap();
+            let mut y = Exchange::new(b.id, a.id, false).unwrap();
+            y.read(&x.write().unwrap()).unwrap();
+            x.read(&y.write().unwrap()).unwrap();
+            let (_, proof) = x.prove(&a).unwrap();
+            let keys = y
+                .prove(&b)
+                .unwrap()
+                .0
+                .verify(&proof)
+                .unwrap()
+                .finish(&trust)
+                .unwrap();
+            let scope = Scope {
+                target: Target::Game(1),
+                permissions: Permissions {
+                    gamepad: true,
+                    gyro: true,
+                    ..Default::default()
+                },
+            };
+            let invite = host.invite(scope, Duration::from_secs(60)).unwrap();
+            let id = host
+                .accept(&keys, [127, 0, 0, 1].into(), Credential::Invite(invite))
+                .unwrap();
+            assert_eq!(
+                host.input(id, Input::Pad(slot, GamepadState::default())),
+                Err(Unauthorized)
+            );
+            host.control(id, true).unwrap();
+            assert_eq!(host.current(id).unwrap().slot, Some(slot));
+            (id, keys)
+        });
+        let gyro = || Input::Gyro {
+            target: wd_protocol::GyroTarget::DualShock4,
+            axes: [1.; 3],
+        };
+        for turn in 0..100 {
+            for (i, (id, _)) in players.iter().enumerate() {
+                let state = GamepadState {
+                    buttons: 1 << i,
+                    axes: [123; 6],
+                    ..Default::default()
+                };
+                host.input(*id, Input::Pad(P1, state)).unwrap();
+            }
+            host.swap_gamepad_slots(P1, P2).unwrap();
+            for (id, _) in &players {
+                host.input(*id, gyro()).unwrap();
+            }
+            let mut reports = pads.0.lock().unwrap();
+            assert_eq!(
+                reports[4..6],
+                [(P1, GamepadState::default()), (P2, GamepadState::default())]
+            );
+            for (i, (slot, state)) in reports[6..].iter().enumerate() {
+                let moved = i < 2;
+                assert_eq!(*slot, SLOTS[if moved && turn % 2 == 0 { 1 - i } else { i }]);
+                assert_eq!(state.buttons, if moved { 0 } else { 1 << i });
+                assert_eq!(state.axes, if moved { [0; 6] } else { [123; 6] });
+            }
+            reports.clear();
+        }
+        let (id, keys) = &players[2];
+        host.lost(*id, Duration::from_secs(15));
+        assert!(host.input(*id, gyro()).is_err());
+        host.resume(*id, keys).unwrap();
+        host.input(*id, gyro()).unwrap();
+        assert_eq!(pads.0.lock().unwrap().last().unwrap().1.buttons, 0);
+        host.stop_all();
+        assert!(host.indicators().is_empty());
+    }
     #[tokio::test]
     async fn encrypted_guest_watchdog_and_audit() {
         let a = Identity::generate();

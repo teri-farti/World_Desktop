@@ -370,6 +370,7 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
     fn neutral(&mut self, id: SessionId) {
         if let Some(l) = self.links.get_mut(&id) {
             l.gamepad = Default::default();
+            l.motion.reset_tracking();
             if let Some(i) = l.injector.as_mut() {
                 i.reset()
             }
@@ -435,11 +436,22 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
         Ok(())
     }
     pub fn swap_gamepad_slots(&mut self, a: Slot, b: Slot) -> Result<(), Error> {
-        self.pads.swap(a, b).map_err(|_| Unavailable)?;
-        for l in self.links.values_mut().filter(|l| l.session.slot.is_some()) {
-            l.session.slot = self.pads.slot(l.session.client)
+        let result = self.pads.swap(a, b);
+        if matches!(result, Err(wd_input::Error::Denied)) {
+            return Err(Unauthorized);
         }
-        Ok(())
+        // A gyro-only update merges with the last full report. Never replay
+        // pre-swap buttons or axes, even when only one device acknowledged reset.
+        for l in self
+            .links
+            .values_mut()
+            .filter(|l| l.session.slot.is_some_and(|s| s == a || s == b))
+        {
+            l.gamepad = Default::default();
+            l.motion.reset_tracking();
+            l.session.slot = self.pads.slot(l.session.client);
+        }
+        result.map_err(|_| Unavailable)
     }
     pub fn observe(&mut self, id: SessionId, s: &Spectator) -> Result<(), Error> {
         let p = &self.current(id)?.scope.permissions;
@@ -497,10 +509,14 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
                 && s.slot.is_some()
                 && axes.iter().all(|v| v.abs() <= 200.) =>
             {
-                l.gamepad.motion = axes;
+                let state = wd_input::GamepadState {
+                    motion: axes,
+                    ..l.gamepad.clone()
+                };
                 self.pads
-                    .report(s.client, &l.gamepad)
+                    .report(s.client, &state)
                     .map_err(|_| Unavailable)?;
+                l.gamepad = state;
                 used.gyro = true;
                 used.gamepad = true;
             }
@@ -659,8 +675,21 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
         self.audit(id, Event::Resumed)
     }
     pub fn stop_all(&mut self) {
+        // Release all participants before the first potentially slow durable write.
         for id in self.links.keys().copied().collect::<Vec<_>>() {
-            self.terminate(id)
+            self.neutral(id);
+        }
+        for (_, link) in self.links.drain() {
+            if link.session.slot.is_some() {
+                self.pads.release(link.session.client);
+            }
+            if self
+                .journal
+                .append(link.record(Event::Disconnected))
+                .is_err()
+            {
+                self.failed = true;
+            }
         }
     }
 }
@@ -745,7 +774,8 @@ impl<B: GamepadBackend, J: LocalJournal> SessionManager for Host<B, J> {
                 self.pads.release(l.session.client)
             }
             if self.journal.append(l.record(Event::Disconnected)).is_err() {
-                self.failed = true
+                self.failed = true;
+                self.stop_all();
             }
         }
     }

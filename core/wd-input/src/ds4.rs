@@ -62,6 +62,55 @@ fn report(state: &GamepadState, stamp: u16) -> Report {
     }
     Report(r)
 }
+/// Only access the owner-configured DLL when a player requests a slot.
+pub struct ConfiguredDualShock {
+    path: std::path::PathBuf,
+    device: Option<DualShock>,
+}
+impl ConfiguredDualShock {
+    /// # Safety
+    /// The path must refer to a trusted ViGEmClient binary on every attach.
+    pub unsafe fn new(path: std::path::PathBuf) -> Self {
+        Self { path, device: None }
+    }
+}
+impl GamepadBackend for ConfiguredDualShock {
+    fn attach(&mut self, slot: Slot) -> Result<(), Error> {
+        if self.device.is_none() {
+            self.device = Some(unsafe { DualShock::open(&self.path) }?);
+        }
+        self.device
+            .as_mut()
+            .ok_or(Error::Disconnected)?
+            .attach(slot)
+    }
+    fn report(&mut self, slot: Slot, state: &GamepadState) -> Result<(), Error> {
+        self.device
+            .as_mut()
+            .ok_or(Error::Disconnected)?
+            .report(slot, state)
+    }
+    fn detach(&mut self, slot: Slot) -> Result<(), Error> {
+        self.device
+            .as_mut()
+            .ok_or(Error::Disconnected)?
+            .detach(slot)
+    }
+}
+
+#[test]
+fn missing_driver_does_not_reserve_slot() {
+    let path = std::env::temp_dir()
+        .join(format!("wd-absent-{}", std::process::id()))
+        .join("ViGEmClient.dll");
+    assert!(!path.exists());
+    let backend: Box<dyn GamepadBackend> = Box::new(unsafe { ConfiguredDualShock::new(path) });
+    let mut couch = Couch::new(backend);
+    let id = DeviceId([3; 32]);
+    assert_eq!(couch.auto(id), Err(Error::Disconnected));
+    assert_eq!(couch.slot(id), None);
+}
+
 type Alloc = unsafe extern "C" fn() -> usize;
 type Free = unsafe extern "C" fn(usize);
 type Connect = unsafe extern "C" fn(usize) -> u32;
