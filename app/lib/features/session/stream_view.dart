@@ -76,12 +76,23 @@ class _SessionsState extends State<Sessions> {
                       },
                     ),
                   ),
-                if (app.incoming.isNotEmpty)
+                if (app.incoming.isNotEmpty) ...[
+                  Image.asset('assets/planet.png', width: 26, height: 26),
+                  space,
                   ChoiceChip(
                     label: const Text('Хост'),
                     selected: host,
                     onSelected: (v) => setState(() => host = v),
                   ),
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      foregroundColor: colors(context).error,
+                    ),
+                    icon: const Icon(Icons.stop_circle_outlined),
+                    onPressed: () => app.run(app.stop),
+                    label: const Text('Остановить все сеансы'),
+                  ),
+                ],
                 if (all.length > 1 && !Platform.isAndroid)
                   IconButton(
                     tooltip: 'Split View',

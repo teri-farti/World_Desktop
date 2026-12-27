@@ -3,5 +3,6 @@ Type=Application
 Name=World Desktop
 Exec=world-desktop
 Icon=world-desktop
+StartupWMClass=world-desktop
 Categories=Network;RemoteAccess;
 Terminal=false

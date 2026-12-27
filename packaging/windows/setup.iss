@@ -1,5 +1,5 @@
 #ifndef Version
-#define Version "0.1.0"
+#define Version "1.1.0"
 #endif
 [Setup]
 AppId=WorldDesktop
@@ -10,11 +10,13 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 OutputDir=..\..\dist
-OutputBaseFilename=WorldDesktop-Setup-x64
+OutputBaseFilename=WorldDesktop-{#Version}-windows-x64-setup
 Compression=lzma2/fast
 DisableDirPage=yes
 UsePreviousAppDir=no
 WizardStyle=modern
+SetupIconFile=..\..\app\windows\runner\resources\app_icon.ico
+WizardSmallImageFile=..\..\assets\branding\wizard.bmp
 UninstallDisplayIcon={app}\world_desktop.exe
 
 [Files]
@@ -22,9 +24,11 @@ Source: "..\..\app\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags:
 Source: "components.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\World Desktop"; Filename: "{app}\world_desktop.exe"
+Name: "{autoprograms}\World Desktop"; Filename: "{app}\world_desktop.exe"; IconFilename: "{app}\world_desktop.exe"; AppUserModelID: "teri-farti.WorldDesktop"
+Name: "{autodesktop}\World Desktop"; Filename: "{app}\world_desktop.exe"; IconFilename: "{app}\world_desktop.exe"; AppUserModelID: "teri-farti.WorldDesktop"; Tasks: desktopicon
 
 [Tasks]
+Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 Name: "firewall"; Description: "Allow QUIC UDP 7777 from private LAN and outbound Wake-on-LAN UDP 9"
 Name: "drivers"; Description: "Check IddCx, virtual audio and gamepad devices and offer signed installers"; Flags: unchecked
 Name: "service"; Description: "Install a separately supplied signed WorldDesktopHost service for boot and wake"; Flags: unchecked

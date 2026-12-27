@@ -1,4 +1,5 @@
 #include "native.h"
+#include "app_icon.h"
 #include "utils.h"
 #include "video.h"
 #include <flutter/method_channel.h>
@@ -114,7 +115,9 @@ struct Bar {
     if (msg == WM_CLOSE || msg == WM_SYSCOMMAND) return 0;
     if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
     if (msg == WM_LBUTTONUP && top) {
-      int x = LOWORD(lp);
+      RECT bounds{};
+      GetClientRect(window, &bounds);
+      int x = MulDiv(LOWORD(lp), bar->swap ? 620 : 522, bounds.right);
       if (x >= 522 && bar->swap)
         invoke("swap", V());
       else if (x >= 414)
@@ -154,12 +157,21 @@ struct Bar {
       FillRect(dc, &rect, bg);
       DeleteObject(bg);
       if (top) {
+        SetMapMode(dc, MM_ANISOTROPIC);
+        SetWindowExtEx(dc, bar->swap ? 620 : 522, 44, nullptr);
+        SetViewportExtEx(dc, rect.right, rect.bottom, nullptr);
+        HFONT font = CreateFontW(-15, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+        auto previous = SelectObject(dc, font);
+        DrawIconEx(dc, 8, 10, PlanetIcon(MulDiv(24, rect.bottom, 44)), 24, 24,
+                   0, nullptr, DI_NORMAL);
         if (bar->swap) {
           RECT swap = {522, 0, 620, 44};
           DrawTextW(dc, L"P1 ↔ P2", -1, &swap,
                     DT_CENTER | DT_SINGLELINE | DT_VCENTER);
         }
-        RECT label = {12, 0, 158, 44};
+        RECT label = {38, 0, 158, 44};
         DrawTextW(dc, bar->name.c_str(), -1, &label,
                   DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
         RECT listen = {162, 0, 240, 44}, mic = {240, 0, 318, 44};
@@ -181,6 +193,8 @@ struct Bar {
         SetTextColor(dc, RGB(255, 255, 255));
         DrawTextW(dc, L"Стоп всем", -1, &stop,
                   DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+        SelectObject(dc, previous);
+        DeleteObject(font);
       } else {
         for (auto& mark : bar->marks) {
           int x = static_cast<int>(mark.x * rect.right),
@@ -202,7 +216,8 @@ struct Bar {
 std::map<std::string, std::unique_ptr<Bar>> bars;
 void indicators(const List& rows) {
   bars.clear();
-  int y = 12;
+  const int dpi = static_cast<int>(GetDpiForSystem());
+  int y = MulDiv(12, dpi, 96);
   for (const auto& item : rows) {
     auto& row = std::get<Map>(item);
     auto bar = std::make_unique<Bar>();
@@ -223,8 +238,10 @@ void indicators(const List& rows) {
         reinterpret_cast<HMONITOR>(field(row, "monitor").LongValue());
     DWORD flags = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
     bar->panel = CreateWindowExW(flags, L"WDIndicator", L"", WS_POPUP, 12, y,
-                                 bar->swap ? 620 : 522, 44, nullptr, nullptr,
+                                 MulDiv(bar->swap ? 620 : 522, dpi, 96),
+                                 MulDiv(44, dpi, 96), nullptr, nullptr,
                                  GetModuleHandle(nullptr), bar.get());
+    SetPlanetIcons(bar->panel, dpi);
     bar->overlay =
         CreateWindowExW(flags | WS_EX_TRANSPARENT | WS_EX_LAYERED,
                         L"WDIndicator", L"", WS_POPUP, 0, 0, 1, 1, nullptr,
@@ -233,7 +250,7 @@ void indicators(const List& rows) {
     SetWindowDisplayAffinity(bar->panel, WDA_EXCLUDEFROMCAPTURE);
     SetWindowDisplayAffinity(bar->overlay, WDA_EXCLUDEFROMCAPTURE);
     ShowWindow(bar->panel, SW_SHOWNOACTIVATE);
-    y += 48;
+    y += MulDiv(48, dpi, 96);
     auto id = bar->id;
     bars.emplace(id, std::move(bar));
   }
@@ -255,6 +272,7 @@ void StartNative(HWND window, flutter::FlutterEngine* engine) {
   cls.lpfnWndProc = Bar::proc;
   cls.hInstance = GetModuleHandle(nullptr);
   cls.hCursor = LoadCursor(nullptr, IDC_ARROW);
+  cls.hIcon = PlanetIcon(32);
   cls.lpszClassName = L"WDIndicator";
   RegisterClassW(&cls);
   engine->GetGraphicsAdapter(video::adapter.ReleaseAndGetAddressOf());
@@ -265,7 +283,7 @@ void StartNative(HWND window, flutter::FlutterEngine* engine) {
   tray.uID = 1;
   tray.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
   tray.uCallbackMessage = trayEvent;
-  tray.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
+  tray.hIcon = PlanetIcon(GetSystemMetrics(SM_CXSMICON));
   wcscpy_s(tray.szTip, L"World Desktop");
   Shell_NotifyIconW(NIM_ADD, &tray);
   channel =
@@ -369,6 +387,11 @@ void StartNative(HWND window, flutter::FlutterEngine* engine) {
   });
 }
 bool HandleNative(UINT message, WPARAM w, LPARAM l) {
+  static const UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+  if (message == taskbarCreated && channel) {
+    Shell_NotifyIconW(NIM_ADD, &tray);
+    return true;
+  }
   if (message == WM_DROPFILES) {
     auto drop = reinterpret_cast<HDROP>(w);
     const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);

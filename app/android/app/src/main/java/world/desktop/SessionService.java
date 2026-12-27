@@ -23,11 +23,19 @@ public final class SessionService extends Service {
     private int types = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
     private void updateRoute(boolean reopen) {
         int delay = 12000;
-        for (AudioDeviceInfo d : manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+        // Bluetooth routing is optional and its permission may be revoked mid-session.
+        try {
+          if (Build.VERSION.SDK_INT < 31 || checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
+                  == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            for (AudioDeviceInfo d : manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
             if (d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP && manager.isBluetoothA2dpOn())
                 delay = 160000;
             if (d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO && manager.isBluetoothScoOn())
                 delay = 60000;
+            }
+          }
+        } catch (SecurityException unavailable) {
+            delay = 12000;
         }
         audioRoute(audible,delay,reopen);
     }
@@ -36,9 +44,9 @@ public final class SessionService extends Service {
         @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] d) { updateRoute(true); }
     };
     static void audio(boolean listen, boolean mic) {
+        if (current != null) current.configureAudio(listen,mic);
         wantPlayback=listen;
         wantMic=mic;
-        if (current != null) current.configureAudio(listen,mic);
     }
     private void configureAudio(boolean listen,boolean mic) {
         int next = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
@@ -83,7 +91,7 @@ public final class SessionService extends Service {
             new NotificationChannel(id, "Remote display", NotificationManager.IMPORTANCE_LOW));
         PendingIntent stop = PendingIntent.getService(this,0,
             new Intent(this,SessionService.class).setAction("stop"),PendingIntent.FLAG_IMMUTABLE);
-        Notification n = new Notification.Builder(this,id).setSmallIcon(android.R.drawable.ic_menu_view)
+        Notification n = new Notification.Builder(this,id).setSmallIcon(R.drawable.ic_stat_world)
             .setContentTitle("World Desktop").setContentText("Remote display connected")
             .addAction(new Notification.Action.Builder(null,"Stop",stop).build())
             .setOngoing(true).build();
@@ -92,7 +100,12 @@ public final class SessionService extends Service {
         manager=getSystemService(AudioManager.class);
         manager.registerAudioDeviceCallback(devices,new Handler(Looper.getMainLooper()));
         current=this;
-        configureAudio(wantPlayback,wantMic);
+        try {
+            configureAudio(wantPlayback,wantMic);
+        } catch (SecurityException denied) {
+            wantMic = false;
+            configureAudio(wantPlayback, false);
+        }
         cpu = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"wd:stream");
         wifi = getApplicationContext().getSystemService(WifiManager.class)
             .createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY,"wd:stream");

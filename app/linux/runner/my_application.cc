@@ -36,6 +36,15 @@ static void my_application_activate(GApplication* application) {
   // gtk_window_set_titlebar(window, GTK_WIDGET(header_bar));
 
   gtk_window_set_title(window, "World Desktop");
+  gtk_window_set_default_icon_name("world-desktop");
+  g_autofree gchar* executable = g_file_read_link("/proc/self/exe", nullptr);
+  if (executable) {
+    g_autofree gchar* base = g_path_get_dirname(executable);
+    g_autofree gchar* icon = g_build_filename(base, "data", "flutter_assets",
+                                              "assets", "planet.png", nullptr);
+    if (gtk_window_set_icon_from_file(window, icon, nullptr))
+      gtk_window_set_default_icon(gtk_window_get_icon(window));
+  }
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   fl_dart_project_set_dart_entrypoint_arguments(
@@ -124,7 +133,8 @@ MyApplication* my_application_new() {
   // like GTK and desktop environments map this running application to its
   // corresponding .desktop file. This ensures better integration by allowing
   // the application to be recognized beyond its binary name.
-  g_set_prgname(APPLICATION_ID);
+  g_set_prgname("world-desktop");
+  gdk_set_program_class("world-desktop");
 
   return MY_APPLICATION(g_object_new(my_application_get_type(),
                                      "application-id", APPLICATION_ID, "flags",

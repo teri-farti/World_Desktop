@@ -228,7 +228,7 @@ class _HomeState extends State<Home> {
                   children: [
                     Row(
                       children: [
-                        const Icon(Icons.public, color: mint, size: 30),
+                        Image.asset('assets/planet.png', width: 30, height: 30),
                         space,
                         const Expanded(
                           child: Text(
@@ -410,7 +410,11 @@ class _HomeState extends State<Home> {
           const Text(
             'Сначала проверьте драйверы и выберите, чем поделиться. Вход доступен только для указанного Device ID.',
           ),
-          gap,
+          TextButton.icon(
+            icon: const Icon(Icons.health_and_safety_outlined),
+            label: const Text('Проверить оборудование • wd-doctor'),
+            onPressed: () => a.go(6),
+          ),
           FilledButton.tonalIcon(
             onPressed: !a.connected || starting ? null : () => a.run(start),
             icon: const Icon(Icons.power_settings_new),
@@ -486,8 +490,12 @@ class _HomeState extends State<Home> {
   @override
   Widget build(BuildContext c) => FlowPage([
     if (a.failure != null)
-      Panel(heading: 'wd-ffi недоступен', icon: Icons.error_outline, [
+      Panel(heading: 'Не удалось запустить ядро', icon: Icons.error_outline, [
         SelectableText(a.failure!),
+        gap,
+        const Text(
+          'Проверьте комплект библиотек и доступ к хранилищу ключей. На компьютере запустите wd-doctor из каталога приложения.',
+        ),
       ]),
     LayoutBuilder(
       builder: (_, box) {
@@ -498,6 +506,29 @@ class _HomeState extends State<Home> {
             gap,
             if (box.maxWidth < 760) ...[dial(), gap],
             if (!Platform.isAndroid) ...[host(), gap],
+            if (a.contacts.isNotEmpty) ...[
+              Panel(heading: 'Устройства и контакты', icon: Icons.devices, [
+                for (final contact in a.contacts.take(3))
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      contact['tier'] == 'OwnDevice'
+                          ? Icons.laptop
+                          : Icons.person_outline,
+                    ),
+                    title: Text(contact['account']),
+                    subtitle: Text(shortId(contact['device_id'])),
+                    trailing: const Icon(Icons.arrow_forward),
+                    onTap: () => setState(() {
+                      a.remote = contact['device_id'];
+                      a.method = 'paired';
+                      a.credential = '';
+                      revision++;
+                    }),
+                  ),
+              ]),
+              gap,
+            ],
             Panel(padding: 12, [
               Row(
                 children: [

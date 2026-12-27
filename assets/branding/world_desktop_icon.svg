@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>World Desktop</title>
+  <defs>
+    <linearGradient id="emerald" x1="0" y1="0" x2=".7" y2="1">
+      <stop stop-color="#16c96f"/>
+      <stop offset=".54" stop-color="#00995e"/>
+      <stop offset="1" stop-color="#005645"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop offset=".55" stop-color="#40ffd2" stop-opacity="0"/>
+      <stop offset=".76" stop-color="#55ffba" stop-opacity=".34"/>
+      <stop offset="1" stop-color="#31ffbc" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ocean" x2=".3" y2="1">
+      <stop stop-color="#00b67c"/>
+      <stop offset="1" stop-color="#02624c"/>
+    </linearGradient>
+  </defs>
+  <g id="tile">
+    <rect width="1024" height="1024" rx="228" fill="url(#emerald)"/>
+    <circle cx="512" cy="512" r="486" fill="url(#glow)"/>
+  </g>
+  <g id="globe" transform="rotate(-23 512 512)" stroke="white" fill="none" stroke-width="54">
+    <circle cx="512" cy="512" r="343" fill="url(#ocean)" stroke-width="64"/>
+    <ellipse cx="512" cy="512" rx="157" ry="343"/>
+    <path d="M202 363 Q512 431 822 363 M202 661 Q512 593 822 661"/>
+    <circle cx="855" cy="512" r="71" fill="#baff89" stroke="#027954" stroke-width="30"/>
+  </g>
+</svg>

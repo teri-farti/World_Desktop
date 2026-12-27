@@ -3,7 +3,8 @@
 #include <dwmapi.h>
 #include <flutter_windows.h>
 
-#include "resource.h"
+#include "app_icon.h"
+#include <algorithm>
 
 namespace {
 
@@ -16,7 +17,7 @@ namespace {
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
 
-constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
+constexpr const wchar_t kWindowClassName[] = L"WorldDesktopWindow";
 
 /// Registry key for app theme preference.
 ///
@@ -54,6 +55,13 @@ void EnableFullDpiSupportIfAvailable(HWND hwnd) {
 }
 
 }  // namespace
+
+void SetPlanetIcons(HWND window, UINT dpi) {
+  SendMessageW(window, WM_SETICON, ICON_BIG,
+               reinterpret_cast<LPARAM>(PlanetIcon(MulDiv(32, dpi, 96))));
+  SendMessageW(window, WM_SETICON, ICON_SMALL,
+               reinterpret_cast<LPARAM>(PlanetIcon(MulDiv(16, dpi, 96))));
+}
 
 // Manages the Win32Window's window class registration.
 class WindowClassRegistrar {
@@ -134,16 +142,24 @@ bool Win32Window::Create(const std::wstring& title,
   UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
   double scale_factor = dpi / 96.0;
 
+  MONITORINFO info{};
+  info.cbSize = sizeof(info);
+  GetMonitorInfoW(monitor, &info);
+  const auto& work = info.rcWork;
+  const int left = work.left + Scale(origin.x, scale_factor);
+  const int top = work.top + Scale(origin.y, scale_factor);
   HWND window = CreateWindow(
       window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
-      Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
-      Scale(size.width, scale_factor), Scale(size.height, scale_factor),
+      left, top,
+      std::min<int>(Scale(size.width, scale_factor), work.right - left),
+      std::min<int>(Scale(size.height, scale_factor), work.bottom - top),
       nullptr, nullptr, GetModuleHandle(nullptr), this);
 
   if (!window) {
     return false;
   }
 
+  SetPlanetIcons(window, dpi);
   UpdateTheme(window);
 
   return OnCreate();
@@ -188,6 +204,7 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
 
     case WM_DPICHANGED: {
+      SetPlanetIcons(hwnd, HIWORD(wparam));
       auto newRectSize = reinterpret_cast<RECT*>(lparam);
       LONG newWidth = newRectSize->right - newRectSize->left;
       LONG newHeight = newRectSize->bottom - newRectSize->top;

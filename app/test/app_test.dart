@@ -9,6 +9,7 @@ import 'package:world_desktop/features/session/exchange.dart';
 import 'package:world_desktop/features/session/stream_view.dart';
 import 'package:world_desktop/features/audit_log/audit_log.dart';
 import 'package:world_desktop/main.dart';
+import 'package:world_desktop/core/ffi/engine.dart' show linuxDataHome;
 import 'package:world_desktop/core/theme/theme.dart';
 import 'package:world_desktop/features/auth/auth.dart';
 import 'package:world_desktop/features/contacts/contacts.dart';
@@ -23,6 +24,60 @@ Widget wrap(Widget child) => MaterialApp(
   home: Scaffold(body: SingleChildScrollView(child: child)),
 );
 void main() {
+  test('data directories never fall back to the current directory', () {
+    expect(linuxDataHome({}), isNull);
+    expect(linuxDataHome({'HOME': ''}), isNull);
+    expect(
+      linuxDataHome({'HOME': '/home/Иван П', 'XDG_DATA_HOME': 'bad'}),
+      '/home/Иван П/.local/share',
+    );
+    expect(linuxDataHome({'XDG_DATA_HOME': '/data/Иван П'}), '/data/Иван П');
+  });
+
+  test(
+    'first boot creates preferences but preserves unknown formats',
+    () async {
+      final parent = await Directory.systemTemp.createTemp('Иван Петров ');
+      addTearDown(() => parent.delete(recursive: true));
+      final app = Desktop()..folder = parent;
+      addTearDown(app.close);
+      await app.restorePreferences();
+      final file = File('${parent.path}/preferences.json');
+      expect(jsonDecode(await file.readAsString())['version'], 1);
+      const future = '{"version":99}';
+      await file.writeAsString(future);
+      await app.restorePreferences();
+      expect(await file.readAsString(), future);
+    },
+  );
+
+  testWidgets('dashboard shortcuts and workspaces at desktop DPI', (t) async {
+    final app = Desktop()
+      ..contacts = [
+        {'account': 'Office', 'device_id': 'ab' * 32, 'tier': 'OwnDevice'},
+      ];
+    addTearDown(t.view.reset);
+    t.view.physicalSize = const Size(1920, 1080);
+    t.view.devicePixelRatio = 1;
+    await t.pumpWidget(WorldDesktop(controller: app));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Office'));
+    await t.pumpAndSettle();
+    expect(app.method, 'paired');
+    expect(app.remote, 'ab' * 32);
+    await t.tap(find.text('Проверить оборудование • wd-doctor'));
+    await t.pumpAndSettle();
+    expect(find.text('wd-doctor'), findsOneWidget);
+    for (final ratio in [1.0, 1.25, 1.5, 2.0]) {
+      t.view.devicePixelRatio = ratio;
+      for (final page in [0, 3, 6]) {
+        app.go(page);
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+      }
+    }
+  });
+
   testWidgets(
     'all pages fit phone, tablet and desktop without native services',
     (t) async {

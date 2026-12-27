@@ -120,14 +120,7 @@ class Shell extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Container(
-                padding: const EdgeInsets.all(7),
-                decoration: BoxDecoration(
-                  color: colors(c).primary,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(Icons.public, color: colors(c).onPrimary),
-              ),
+              Image.asset('assets/planet.png', width: 40, height: 40),
               if (full) ...[
                 space,
                 Flexible(

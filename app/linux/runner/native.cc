@@ -344,6 +344,8 @@ void indicators(FlValue* rows) {
     auto box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_container_set_border_width(GTK_CONTAINER(box), 6);
     gtk_container_add(GTK_CONTAINER(win), box);
+    gtk_container_add(GTK_CONTAINER(box), gtk_image_new_from_icon_name(
+        "world-desktop", GTK_ICON_SIZE_LARGE_TOOLBAR));
     std::string label = flag(row, "paused") ? "Пауза  " : "";
     auto name = gtk_label_new((label + text(row, "title")).c_str());
     gtk_label_set_max_width_chars(GTK_LABEL(name), 38);
@@ -528,7 +530,7 @@ void start_native(FlView* view) {
   g_signal_connect(view, "drag-data-received", G_CALLBACK(receive_files),
                    nullptr);
   gdk_window_add_filter(nullptr, filter, nullptr);
-  tray = gtk_status_icon_new_from_icon_name("video-display");
+  tray = gtk_status_icon_new_from_icon_name("world-desktop");
   gtk_status_icon_set_tooltip_text(
       tray, "World Desktop • отправить окно / ПКМ для возврата");
   g_signal_connect(tray, "activate", G_CALLBACK(+[](GtkStatusIcon*, gpointer) {

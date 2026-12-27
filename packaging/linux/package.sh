@@ -20,7 +20,16 @@ ln -s /opt/world-desktop/launch "$pkg/usr/bin/world-desktop"
 ln -s /opt/world-desktop/wd-doctor "$pkg/usr/bin/wd-doctor"
 install -Dm644 world-desktop.desktop "$pkg/usr/share/applications/world-desktop.desktop"
 icon="$pkg/usr/share/pixmaps/world-desktop.png"
-install -Dm644 ../../app/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png "$icon"
+brand="$root/assets/branding"
+install -Dm644 "$brand/512.png" "$icon"
+theme="$pkg/usr/share/icons/hicolor"
+for size in 16 24 32 48 64 128 256 512; do
+    install -Dm644 "$brand/$size.png" "$theme/${size}x$size/apps/world-desktop.png"
+done
+install -Dm644 "$brand/world_desktop_icon.svg" "$theme/scalable/apps/world-desktop.svg"
+# GTK's Wayland app ID must be a valid dotted GApplication ID.
+alias=io.github.teri_farti.WorldDesktop.desktop
+sed '/^Type=/a NoDisplay=true' world-desktop.desktop > "$pkg/usr/share/applications/$alias"
 install -Dm644 world-desktop.service "$pkg/usr/lib/systemd/user/world-desktop.service"
 install -Dm644 ../../drivers/linux-seat/worlddesktop.slice "$pkg/usr/lib/systemd/system/worlddesktop.slice"
 install -Dm644 99-world-desktop-uinput.rules "$pkg/usr/lib/udev/rules.d/99-world-desktop-uinput.rules"
@@ -51,12 +60,16 @@ Depends: ${deps#shlibs:Depends=}, ffmpeg, zenity, udev, kmod, passwd, libsecret-
 Recommends: python3-xlib, grim, xwayland, weston, gstreamer1.0-tools, gstreamer1.0-plugins-good, pipewire-pulse, wireplumber
 Description: World Desktop host and client
 EOF
-dpkg-deb --root-owner-group --build "$pkg" "$out/world-desktop-$arch.deb"
+dpkg-deb --root-owner-group --build "$pkg" "$out/world-desktop-${version}-$arch.deb"
 
 mkdir -p "$app/usr"
 cp -a "$pkg/opt/world-desktop" "$app/usr/bin"
 ln -s launch "$app/usr/bin/world-desktop"
 cp world-desktop.desktop "$icon" "$app/"
+cp "$icon" "$app/.DirIcon"
+mkdir -p "$app/usr/share"
+cp -a "$pkg/usr/share/icons" "$pkg/usr/share/applications" --target-directory="$app/usr/share"
 ln -s usr/bin/launch "$app/AppRun"
+export VERSION="$version"
 export ARCH=$(uname -m) APPIMAGE_EXTRACT_AND_RUN=1
-appimagetool "$app" "$out/WorldDesktop-$arch.AppImage"
+appimagetool "$app" "$out/WorldDesktop-$version-$arch.AppImage"
