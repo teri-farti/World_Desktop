@@ -1,17 +1,17 @@
 # Сборка релиза
 
-Нужны Git, Python 3.10+, stable Rust с rustfmt и clippy, Flutter 3.50.4, CMake и C/C++ toolchain. Из корня проекта установите инструменты. Проверьте версии через `flutter doctor -v` и `rustup show`.
+Нужны Git, Python 3.10+, stable Rust с rustfmt и clippy, Flutter 3.50.4, CMake и C/C++ toolchain. Проверьте версии через `flutter doctor -v` и `rustup show`. Только для обновления биндингов понадобятся дополнительные инструменты.
 
 ```sh
 cargo install cargo-expand --locked
 cargo install flutter_rust_bridge_codegen --version 2.11.1 --locked
 ```
 
-Команды из [README](../README.md#release-builds) обновляют биндинги перед сборкой клиента. Генератор разрешает расширение макросов только для wd_ffi в дочернем процессе. Проверяйте изменения в Git. Сервер не требует Flutter и собирается в target/release. Linux и Windows собирайте на целевой ОС. С macOS доступны генерация, сервер и Android.
+Команды из [README](../README.md#release-builds) используют биндинги из Git. После изменения API выполните `python scripts/build.py bridge` и проверьте изменения. Генератор разрешает расширение макросов только для wd_ffi в дочернем процессе. Сервер не требует Flutter и собирается в target/release. Linux и Windows собирайте на целевой ОС. С macOS доступны генерация, сервер и Android.
 
 ## Windows x64
 
-Установите Visual Studio 2022 с Desktop development with C++, Windows SDK, C++ CMake tools, Inno Setup 6 и автономный ffmpeg.exe в PATH. Для нестандартного каталога задайте WD_CRT_DIR с DLL Microsoft.VC143.CRT x64. При нескольких установках VS задайте `$env:CMAKE_GENERATOR='Visual Studio 17 2022'` перед первой сборкой. Если в rustup есть aarch64-pc-windows-msvc, нужен и MSVC ARM64 для cargo check. Инсталлятор и ZIP предназначены для x64.
+Установите Visual Studio 2022 с Desktop development with C++, Windows SDK, C++ CMake tools, Inno Setup 6 и автономный ffmpeg.exe в PATH. Если менеджер пакетов подставляет программу запуска, задайте `WD_FFMPEG` с полным путём к автономному ffmpeg.exe. Для нестандартного каталога задайте WD_CRT_DIR с DLL Microsoft.VC143.CRT x64. При нескольких установках VS задайте `$env:CMAKE_GENERATOR='Visual Studio 17 2022'` перед первой сборкой. Если в rustup есть aarch64-pc-windows-msvc, нужен и MSVC ARM64 для cargo check. Инсталлятор и ZIP предназначены для x64.
 
 Запустите `pwsh -File scripts/build.ps1 windows`. В чистой VM проверьте установку, запуск и удаление. Для частной сети мастер предлагает входящий UDP 7777 с локальной подсети и исходящий UDP 9. Пробуждение также требует поддержки сетевой карты и прошивки. Для другого порта измените правило. Установщик ограничивает запись в каталог программы администраторами и SYSTEM. Отдельные профили AppContainer создаёт ядро при запуске гостя.
 
@@ -23,7 +23,7 @@ cargo install flutter_rust_bridge_codegen --version 2.11.1 --locked
 sudo apt install build-essential clang cmake ninja-build pkg-config libgtk-3-dev libepoxy-dev libx11-dev libavcodec-dev libavutil-dev libdrm-dev libopus-dev libpipewire-0.3-dev dpkg-dev ffmpeg
 # Установите appimagetool под архитектуру хоста в PATH.
 bash scripts/build.sh linux
-sudo apt install ./dist/world-desktop-$(dpkg --print-architecture).deb
+sudo apt install ./dist/world-desktop-1.1.0-$(dpkg --print-architecture).deb
 sudo usermod -aG wd-input,render "$USER"
 ```
 
@@ -35,6 +35,17 @@ sudo usermod -aG wd-input,render "$USER"
 
 Установите JDK 17+, Android SDK с Command-line Tools (latest), build-tools и platform-tools, NDK 28.2.13676358, CMake и Ninja. Задайте ANDROID_HOME и ANDROID_NDK_HOME. Выполните `cargo install cargo-ndk --version 4.1.2 --locked`. Скопируйте app/android/key.properties.example в app/android/key.properties, укажите upload key и пароли. Используйте прямые слеши для пути Windows. Можно указать внешний файл через WD_KEY_PROPERTIES. Выполните `pwsh -File scripts/build.ps1 android` или `bash scripts/build.sh android`. Скрипт проверяет подписи и библиотеки обоих ABI и сохраняет отдельные wd-doctor-arm64-v8a и wd-doctor-armeabi-v7a для adb shell. Opus линкуется статически. Oboe и libc++ поставляются в APK, текущий аудиобэкенд вызывает AAudio напрямую. Проверьте обе архитектуры на устройствах с API 30+. Для выбора одного из нескольких USB-устройств задайте ANDROID_SERIAL. Удаление проброса — `adb reverse --remove tcp:7777`.
 
+## Иконки и скриншоты
+
+Мастер-иконка хранится в `assets/branding/world_desktop_icon.svg`. Установите Pillow и resvg-py и запустите `python scripts/branding.py` из корня проекта.
+
+Для обновления пяти PNG выполните `flutter test tool/screenshots.dart` из каталога `app` с Cargo и FFmpeg с libx264 в PATH. Тест использует демонстрационные профили. Он отправляет отрисованный Flutter кадр через локальное зашифрованное соединение и показывает измеренные задержки в HUD. Для сжатия без потерь из корня проекта выполните `oxipng -o 3 --strip safe docs/screenshots/*.png`.
+
 ## Публикация
 
-Для GitHub Actions задайте секреты ANDROID_KEYSTORE_BASE64 и ANDROID_KEY_PROPERTIES_BASE64 с содержимым keystore и файла properties в Base64. Путь storeFile задаёт CI. Обновите версию и build number в app/pubspec.yaml перед тегом vX.Y.Z. После успешных проверок и сборок workflow публикует файлы и SHA256SUMS в GitHub Releases. Образ сервера импортируется через `docker load -i wd-signaling-image.tar.gz`. Windows-файлы не подписываются. Перед распространением проверьте права на поставку и лицензии конкретных сборок FFmpeg, CRT и драйверов.
+Синхронизируйте версии проекта, обновите номер сборки в app/pubspec.yaml и CHANGELOG.md. Ручной запуск Release в GitHub Actions проверяет сборки без публикации. Для Android выберите один вариант подписи.
+
+1. **Локальная подпись.** Соберите Android из финального коммита, отправьте ветку и до отправки тега создайте черновик GitHub Release для `vX.Y.Z`. Укажите полный SHA коммита в `--target`. Загрузите в черновик только два подписанных APK, AAB и два бинарника wd-doctor для Android. Храните резервную копию ключа и файла properties за пределами репозитория.
+2. **Подпись на CI.** Задайте секреты ANDROID_KEYSTORE_BASE64 и ANDROID_KEY_PROPERTIES_BASE64 с содержимым keystore и файла properties в Base64. Путь storeFile задаёт CI.
+
+Отправьте аннотированный тег `vX.Y.Z` на тот же коммит. После успешных проверок и сборок workflow публикует файлы и SHA256SUMS в GitHub Releases. Образ сервера импортируется через `docker load -i wd-signaling-image.tar.gz`. Windows-файлы не подписываются. Перед распространением проверьте права на поставку и лицензии конкретных сборок FFmpeg, CRT и драйверов.

@@ -9,15 +9,25 @@
 ![Windows 10/11](https://img.shields.io/badge/Windows%2010%2F11-0078D6?style=flat&logo=windows&logoColor=white)
 ![Linux](https://img.shields.io/badge/Linux-FCC624?style=flat&logo=linux&logoColor=black)
 ![Android](https://img.shields.io/badge/Android-3DDC84?style=flat&logo=android&logoColor=white)
-![In Development](https://img.shields.io/badge/In%20Development-FFA500?style=flat)
+[![Release v1.1.0](https://img.shields.io/badge/Release-v1.1.0-brightgreen?style=flat)](https://github.com/teri-farti/World_Desktop/releases/tag/v1.1.0)
 
 Cross-platform, ultra-low-latency remote desktop, game/application streaming, **Virtual Couch Co-op**, **Second Monitor / Graphics Tablet**, and isolated **Multi-Seat Virtual Workspaces** for **Windows**, **Linux**, and **Android**. Built with a high-performance **Rust** core, a **Zero-Knowledge** signaling server, and a **Flutter** UI.
 
 ---
 
-**Development build.** Rust implements authenticated peer connections, encrypted signaling, local audit, media and input adapters. The [Flutter application](app/README.md) connects to wd-ffi and includes Android, Windows and Linux runners. The feature list below describes the product roadmap. Read the [runtime guide and current limits](docs/RUNTIME.md) before testing with other people. [Audio setup](docs/AUDIO.md) covers device requirements, permissions and the v2 protocol. End-to-end latency and device compatibility need hardware validation.
+**[Download World Desktop v1.1.0](https://github.com/teri-farti/World_Desktop/releases/tag/v1.1.0)** · [What's new](CHANGELOG.md)
+
+Rust implements authenticated peer connections, encrypted signaling, local audit, media and input adapters. The [Flutter application](app/README.md) connects to wd-ffi and includes Android, Windows and Linux runners. The feature list below describes the product roadmap. Read the [runtime guide and current limits](docs/RUNTIME.md) before testing with other people. [Audio setup](docs/AUDIO.md) covers device requirements, permissions and the v2 protocol. End-to-end latency and device compatibility need hardware validation.
 
 [Architecture](docs/ARCHITECTURE.md) · [Security model](docs/SECURITY_MODEL.md) · [Permissions](docs/PERMISSIONS_MATRIX.md)
+
+## Screenshots
+
+| Connect and manage access | Stream and play |
+| --- | --- |
+| [![Dashboard with devices, contacts and quick connect](docs/screenshots/01-dashboard.png)](docs/screenshots/01-dashboard.png) **Dashboard** · Connect by Device ID or choose a saved contact. | [![Live H.264 stream and telemetry](docs/screenshots/02-stream-hud.png)](docs/screenshots/02-stream-hud.png) **Live session** · Inspect stage timings and adaptive bitrate, or stop sharing. |
+| [![Virtual workspaces and controller slots](docs/screenshots/03-workspaces-coop.png)](docs/screenshots/03-workspaces-coop.png) **Workspaces** · Manage seats and swap players P1–P4. | [![Controller layout editor and gyroscope settings](docs/screenshots/04-controls-builder.png)](docs/screenshots/04-controls-builder.png) **Controls** · Arrange touch controls and configure the gyroscope. |
+| [![Permission matrix, timed invitation and diagnostics](docs/screenshots/05-security-doctor.png)](docs/screenshots/05-security-doctor.png) **Host tools** · Limit access to a window, set an expiry and check device support. | Open any image for the full view. The [capture script](app/tool/screenshots.dart) renders the Flutter UI with example identities and groups three host panels in the last image. The HUD shows a local encrypted H.264 loopback test. Timings depend on the machine and the test renderer. |
 
 ## Feature roadmap
 
@@ -134,7 +144,7 @@ Set `WD_FFI_LIBRARY` to the absolute path of the built desktop library to includ
 
 ## Release builds
 
-Install the prerequisites in [the packaging guide](docs/RELEASE.md), including Python 3, Flutter, Rust and the bridge generators. From the repository root run the command for your host.
+Install the prerequisites in [the packaging guide](docs/RELEASE.md), including Python 3, Flutter and Rust. Client builds use the checked-in bindings. From the repository root run the command for your host.
 
 | Output | Command |
 | --- | --- |
