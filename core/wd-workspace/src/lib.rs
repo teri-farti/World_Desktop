@@ -175,12 +175,13 @@ mod seats {
             })
         }
         fn launch(&mut self, id: WorkspaceId, app: u64) -> io::Result<()> {
+            let path = self.apps.remove(&app).ok_or_else(denied)?;
             let d = self
                 .displays
                 .values_mut()
                 .find(|d| d.seat == Some(id))
                 .ok_or_else(denied)?;
-            d.native.launch(self.apps.get(&app).ok_or_else(denied)?)
+            d.native.launch(&path)
         }
         fn move_active_window(&mut self, from: u64, to: u64) -> io::Result<()> {
             let d = self.displays.get_mut(&to).ok_or_else(denied)?;

@@ -107,8 +107,21 @@ fn backend() -> ResultOf<Box<dyn wd_input::GamepadBackend>> {
         Err("Android operates as client".into())
     }
 }
-type Workers = LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>>;
-static LISTENERS: Workers = LazyLock::new(Default::default);
+// A new subscription belongs to the current run. A stop cannot be missed
+// between constructing a connection future and polling it for the first time.
+static STOP: LazyLock<tokio::sync::watch::Sender<()>> =
+    LazyLock::new(|| tokio::sync::watch::channel(()).0);
+
+async fn until_stopped<T>(
+    mut stop: tokio::sync::watch::Receiver<()>,
+    work: impl std::future::Future<Output = ResultOf<T>>,
+) -> ResultOf<T> {
+    tokio::select! {
+        biased;
+        _ = stop.changed() => Err("Connection cancelled".into()),
+        result = work => result,
+    }
+}
 enum Request {
     Send(Message),
     Transfer(Message, tokio::sync::SemaphorePermit<'static>),
@@ -140,11 +153,7 @@ pub fn revoke_device(remote: DeviceId) -> ResultOf<()> {
     Ok(())
 }
 pub fn stop() {
-    if let Ok(mut listeners) = LISTENERS.lock() {
-        for (_, flag) in listeners.drain() {
-            flag.store(true, Ordering::Release)
-        }
-    }
+    STOP.send_replace(());
     if let Ok(mut clients) = CLIENTS.lock() {
         clients.clear()
     }
@@ -152,6 +161,9 @@ pub fn stop() {
         if let Some(mut h) = service.take() {
             h.stop_all()
         }
+    }
+    if let Ok(mut marks) = MARKS.lock() {
+        marks.clear();
     }
     emit(json!({"connections":[]}))
 }
@@ -279,14 +291,10 @@ pub fn listen(
     expected: DeviceId,
     config: StreamConfig,
 ) -> ResultOf<String> {
+    let stop = STOP.subscribe();
     host(|_| Ok(()))?;
     let addr: std::net::SocketAddr = addr.parse().map_err(error)?;
     let key = hex::encode(wd_crypto::random::<16>());
-    let stop = Arc::new(AtomicBool::new(false));
-    LISTENERS
-        .lock()
-        .map_err(error)?
-        .insert(key.clone(), stop.clone());
     let (tx, rx) = std::sync::mpsc::channel();
     thread::spawn(move || {
         let run = async {
@@ -295,14 +303,11 @@ pub fn listen(
             if tx.send(Ok(info.to_string())).is_err() {
                 return Ok(());
             }
-            let accepted = tokio::time::timeout(Duration::from_secs(120), listener.accept());
-            tokio::pin!(accepted);
-            let (socket, remote) = loop {
-                tokio::select! {
-                    result=&mut accepted=>break result.map_err(error)?.map_err(error)?,
-                    _=tokio::time::sleep(Duration::from_millis(100))=>if stop.load(Ordering::Acquire){return Ok(())}
-                }
-            };
+            let (socket, remote) =
+                tokio::time::timeout(Duration::from_secs(120), listener.accept())
+                    .await
+                    .map_err(error)?
+                    .map_err(error)?;
             let connection = socket.connection();
             let mut peer = wd_session::connect(
                 socket,
@@ -318,12 +323,9 @@ pub fn listen(
                 .await
                 .map_err(error)?
                 .map_err(error)?;
-            if stop.load(Ordering::Acquire) {
-                return Ok(());
-            }
             let id = host(|h| {
                 let trust = Trust(SystemVault);
-                if stop.load(Ordering::Acquire)
+                if stop.has_changed().unwrap_or(true)
                     || trust.pinned(expected).map_err(error)? != Some(peer.keys.fingerprint())
                 {
                     return Err("Pin changed".into());
@@ -363,13 +365,12 @@ pub fn listen(
             changed();
             result
         };
-        let result = runtime().and_then(|rt| rt.block_on(run));
+        let result = runtime().and_then(|rt| rt.block_on(until_stopped(stop.clone(), run)));
         if let Err(e) = result {
             let _ = tx.send(Err(e.clone()));
-            emit(json!({"listener":key,"error":e}))
-        }
-        if let Ok(mut l) = LISTENERS.lock() {
-            l.remove(&key);
+            if !stop.has_changed().unwrap_or(true) {
+                emit(json!({"listener":key,"error":e}))
+            }
         }
         emit(json!({"listener_done":key}));
     });
@@ -587,11 +588,15 @@ async fn serve(
                 }
             }
         };
-        if next.is_none() || host(|h| h.current(id).map(|_| ()).map_err(error)).is_err() {
-            let _ = peer.send(&Message::Disconnect).await;
+        let Some(next) =
+            next.filter(|_| host(|h| h.current(id).map(|_| ()).map_err(error)).is_ok())
+        else {
+            let _ =
+                tokio::time::timeout(Duration::from_millis(250), peer.send(&Message::Disconnect))
+                    .await;
             return Ok(());
-        }
-        let result = match next.unwrap() {
+        };
+        let result = match next {
             Message::Disconnect => return Ok(()),
             Message::Input(event) => host(|h| h.input(id, event).map_err(error)),
             Message::Overlay(mark) => host(|h| {
@@ -651,7 +656,13 @@ async fn serve(
                     .map(|_| ())
                     .map_err(error)
             }),
-            Message::Ping(n) => peer.send(&Message::Pong(n)).await.map_err(error),
+            Message::Ping(n) => {
+                tokio::time::timeout(Duration::from_secs(5), peer.send(&Message::Pong(n)))
+                    .await
+                    .map_err(error)?
+                    .map_err(error)?;
+                Ok(())
+            }
             #[cfg(any(windows, target_os = "linux"))]
             Message::NextFrame | Message::RequestIdr => {
                 #[cfg(windows)]
@@ -684,7 +695,7 @@ async fn serve(
                         guest.as_ref().map(|(w, _)| w.clone()),
                     )?)
                 }
-                let p = pipeline.as_mut().unwrap();
+                let p = pipeline.as_mut().ok_or("Capture unavailable")?;
                 tokio::time::sleep_until(next_frame.into()).await;
                 host(|h| h.current(id).map(|_| ()).map_err(error))?;
                 next_frame =
@@ -736,48 +747,54 @@ pub fn dial(
 ) -> ResultOf<String> {
     let addr = addr.parse().map_err(error)?;
     let cert = cert.map(hex::decode).transpose().map_err(error)?;
+    let shutdown = STOP.subscribe();
     let (tx, rx) = std::sync::mpsc::channel();
     thread::spawn(move || {
         let run = async {
-            let socket = tokio::time::timeout(Duration::from_secs(10), Socket::dial(addr, cert))
+            let (peer, id, target, profile, permissions) = until_stopped(shutdown.clone(), async {
+                let socket =
+                    tokio::time::timeout(Duration::from_secs(10), Socket::dial(addr, cert))
+                        .await
+                        .map_err(error)?
+                        .map_err(error)?;
+                let mut peer = wd_session::connect(
+                    socket,
+                    identity()?,
+                    expected,
+                    true,
+                    &Trust(SystemVault),
+                    |k| review(expected, k),
+                )
                 .await
-                .map_err(error)?
                 .map_err(error)?;
-            let mut peer = wd_session::connect(
-                socket,
-                identity()?,
-                expected,
-                true,
-                &Trust(SystemVault),
-                |k| review(expected, k),
-            )
-            .await
-            .map_err(error)?;
-            if TRUST
-                .lock()
-                .map_err(error)?
-                .pinned(expected)
-                .map_err(error)?
-                != Some(peer.keys.fingerprint())
-            {
-                return Err("Pin changed".into());
-            }
-            let mut login = login;
-            let sent = peer.send(&login).await;
-            if let Message::Pin(secret) = &mut login {
-                use zeroize::Zeroize;
-                secret.zeroize()
-            }
-            sent.map_err(error)?;
-            let Message::Ready(id, target, profile, permissions) =
-                tokio::time::timeout(Duration::from_secs(10), peer.read())
-                    .await
+                if TRUST
+                    .lock()
                     .map_err(error)?
+                    .pinned(expected)
                     .map_err(error)?
-            else {
-                return Err("Access denied".into());
-            };
-            profile.validate().map_err(error)?;
+                    != Some(peer.keys.fingerprint())
+                {
+                    return Err("Pin changed".into());
+                }
+                let mut login = login;
+                let sent = peer.send(&login).await;
+                if let Message::Pin(secret) = &mut login {
+                    use zeroize::Zeroize;
+                    secret.zeroize()
+                }
+                sent.map_err(error)?;
+                let Message::Ready(id, target, profile, permissions) =
+                    tokio::time::timeout(Duration::from_secs(10), peer.read())
+                        .await
+                        .map_err(error)?
+                        .map_err(error)?
+                else {
+                    return Err("Access denied".into());
+                };
+                profile.validate().map_err(error)?;
+                Ok((peer, id, target, profile, permissions))
+            })
+            .await?;
             let (mut peer, link) = peer.with_audio().map_err(error)?;
             let audio = sound::Controls::new(permissions.clone());
             let _audio = sound::client(id, link, audio.clone())?;
@@ -790,6 +807,9 @@ pub fn dial(
                     return Err("Pin changed".into());
                 }
                 let mut clients = CLIENTS.lock().map_err(error)?;
+                if shutdown.has_changed().unwrap_or(true) {
+                    return Err("Connection cancelled".into());
+                }
                 if clients.contains_key(&id) {
                     return Err("Session ID in use".into());
                 }
@@ -828,7 +848,9 @@ pub fn dial(
         let res = runtime().and_then(|rt| rt.block_on(run));
         if let Err(e) = res {
             let _ = tx.send(Err(e.clone()));
-            emit(json!({"error":e}));
+            if !shutdown.has_changed().unwrap_or(true) {
+                emit(json!({"error":e}));
+            }
         }
     });
     rx.recv_timeout(Duration::from_secs(32)).map_err(error)?
@@ -1213,6 +1235,33 @@ async fn client_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn cancellation_drops_pending_sockets_without_affecting_restart() {
+        use tokio::io::AsyncReadExt;
+        let (stop, first) = tokio::sync::watch::channel(());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let pending = until_stopped(first, async move {
+            let (mut socket, _) = listener.accept().await.map_err(error)?;
+            socket.read_u8().await.map_err(error)
+        });
+        let remote = async {
+            let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+            stop.send_replace(());
+            assert!(socket.read_u8().await.is_err());
+        };
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let (result, ()) = tokio::join!(pending, remote);
+            assert_eq!(result, Err("Connection cancelled".into()));
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            until_stopped(stop.subscribe(), async { Ok(7) }).await,
+            Ok(7)
+        );
+    }
+
     #[test]
     #[cfg(not(target_os = "android"))]
     fn native_renderer_borrows_packet_and_bypasses_software_decode() {

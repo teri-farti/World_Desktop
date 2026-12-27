@@ -753,6 +753,10 @@ impl<B: GamepadBackend, J: LocalJournal> SessionManager for Host<B, J> {
             .collect()
     }
     fn lost(&mut self, id: SessionId, grace: Duration) {
+        if grace.is_zero() {
+            self.terminate(id);
+            return;
+        }
         self.neutral(id);
         let _ = self.set_audio(id, false, false);
         if self.current(id).is_ok() && self.audit(id, Event::Suspended).is_err() {

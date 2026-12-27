@@ -84,6 +84,16 @@ class HostIndicator extends StatelessWidget {
           child: const Text('К подключению'),
         ),
       ]),
+    if (app.incoming.isNotEmpty)
+      FilledButton.icon(
+        style: FilledButton.styleFrom(
+          backgroundColor: colors(context).error,
+          foregroundColor: colors(context).onError,
+        ),
+        onPressed: () => app.run(app.stop),
+        icon: const Icon(Icons.stop_circle_outlined),
+        label: const Text('Остановить все сеансы'),
+      ),
     for (final c in app.incoming)
       Panel(
         heading: app.name(c.peer),

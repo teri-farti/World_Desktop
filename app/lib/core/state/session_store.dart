@@ -287,6 +287,8 @@ class Desktop extends Cubit<int> {
         update();
       case 'swap':
         await run(() => api.swapGamepadSlots(slotA: 1, slotB: 2));
+      case 'killAll':
+        await run(stop);
       case 'kill':
         final id = c.arguments as String;
         final found = incoming.where((item) => item.id == id).firstOrNull;
@@ -479,12 +481,13 @@ class Desktop extends Cubit<int> {
   }
 
   Future<void> stop() async {
-    await api.stopAll();
+    // Disable automatic reopening before native workers signal listener_done.
     hosting = false;
-    pin = '';
-    listeners.clear();
     reopen.clear();
     autoAccept.clear();
+    await api.stopAll();
+    pin = '';
+    listeners.clear();
     pinTarget = null;
     tickets.clear();
     policies.clear();

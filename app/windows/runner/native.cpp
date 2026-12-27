@@ -118,7 +118,7 @@ struct Bar {
       if (x >= 522 && bar->swap)
         invoke("swap", V());
       else if (x >= 414)
-        invoke("kill", V(bar->id));
+        invoke("killAll", V());
       else if (x >= 318) {
         if (bar->control) invoke("pause", V(bar->id));
       } else if (x >= 240)
@@ -179,7 +179,7 @@ struct Bar {
         FillRect(dc, &stop, red);
         DeleteObject(red);
         SetTextColor(dc, RGB(255, 255, 255));
-        DrawTextW(dc, L"Отключить", -1, &stop,
+        DrawTextW(dc, L"Стоп всем", -1, &stop,
                   DT_CENTER | DT_SINGLELINE | DT_VCENTER);
       } else {
         for (auto& mark : bar->marks) {

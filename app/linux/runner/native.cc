@@ -365,7 +365,7 @@ void indicators(FlValue* rows) {
       gtk_container_add(GTK_CONTAINER(box), btn);
     }
     for (bool kill : {false, true}) {
-      auto btn = gtk_button_new_with_label(kill                   ? "Отключить"
+      auto btn = gtk_button_new_with_label(kill                   ? "Стоп всем"
                                            : flag(row, "control") ? "Отозвать"
                                                                   : "Просмотр");
       gtk_widget_set_sensitive(btn, kill || flag(row, "control"));
@@ -378,7 +378,7 @@ void indicators(FlValue* rows) {
           btn, "clicked", G_CALLBACK(+[](GtkButton* b, gpointer stop) {
             auto id =
                 static_cast<char*>(g_object_get_data(G_OBJECT(b), "session"));
-            send(stop ? "kill" : "pause", fl_value_new_string(id));
+            send(stop ? "killAll" : "pause", fl_value_new_string(id));
           }),
           GINT_TO_POINTER(kill));
       gtk_container_add(GTK_CONTAINER(box), btn);
