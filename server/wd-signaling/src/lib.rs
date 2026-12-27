@@ -1,6 +1,6 @@
 //! No endpoint keys, audit events or session database.
 use std::time::Duration;
-use wd_protocol::{BlindEnvelope, RouteToken};
+use wd_protocol::{BlindEnvelope, RouteToken, MAX_CONTROL_BYTES, MIN_ENVELOPE_BYTES};
 #[derive(Debug, PartialEq)]
 pub enum Reject {
     Expired,
@@ -69,7 +69,7 @@ impl Relay {
     pub fn new(ttl: Duration, limit: usize) -> Self {
         Self {
             routes: HashMap::new(),
-            limit: limit.clamp(25, 65536),
+            limit: limit.clamp(MIN_ENVELOPE_BYTES, MAX_CONTROL_BYTES),
             ttl: ttl.clamp(Duration::from_secs(1), Duration::from_secs(600)),
             bytes: 0,
             created: Instant::now(),
@@ -123,7 +123,7 @@ impl BlindRelay for Relay {
     }
     fn forward(&mut self, e: BlindEnvelope) -> Result<(), Reject> {
         let n = e.ciphertext.len();
-        if !(25..=self.limit).contains(&n) {
+        if !(MIN_ENVELOPE_BYTES..=self.limit).contains(&n) {
             return Err(Reject::TooLarge);
         }
         let i = self
@@ -258,7 +258,7 @@ pub fn router() -> Router {
     let limit = std::env::var("WD_MAX_ENVELOPE_BYTES")
         .ok()
         .and_then(|s| s.parse().ok())
-        .unwrap_or(65536);
+        .unwrap_or(MAX_CONTROL_BYTES);
     let relay = Relay::new(Duration::from_secs(ttl), limit);
     let limit = relay.limit;
     let state = Arc::new(Mutex::new(relay));
@@ -278,6 +278,15 @@ pub fn router() -> Router {
         .route("/v1/receive", post(receive))
         .route("/v1/ice", post(ice))
         .layer(DefaultBodyLimit::max(limit))
+        .layer(axum::middleware::map_response(
+            |mut response: axum::response::Response| async move {
+                response.headers_mut().insert(
+                    axum::http::header::CACHE_CONTROL,
+                    axum::http::HeaderValue::from_static("no-store"),
+                );
+                response
+            },
+        ))
         .with_state(state)
 }
 #[cfg(test)]
@@ -301,7 +310,10 @@ mod tests {
         r.routes.get_mut(&id).unwrap().until = Instant::now();
         assert_eq!(r.forward(e), Err(Reject::Expired));
         r.purge_expired();
-        assert_eq!(r.bytes, 0)
+        assert_eq!(r.bytes, 0);
+        assert!(r.routes.is_empty());
+        assert_eq!(r.read_token(id), None);
+        assert_eq!(r.receive(id, key), Err(Reject::Unreachable));
     }
     #[tokio::test]
     async fn http_roundtrip() {
@@ -316,6 +328,7 @@ mod tests {
             .oneshot(Request::post("/v1/register").body(Body::empty()).unwrap())
             .await
             .unwrap();
+        assert_eq!(res.headers()["cache-control"], "no-store");
         let b = to_bytes(res.into_body(), 64).await.unwrap();
         let req = |path: &str| Request::post(path).header("wd-route", hex::encode(&b[..32]));
         let p = vec![42u8; 46];
@@ -334,6 +347,7 @@ mod tests {
             )
             .await
             .unwrap();
+        assert_eq!(res.headers()["cache-control"], "no-store");
         assert_eq!(to_bytes(res.into_body(), 64).await.unwrap(), p);
     }
 }

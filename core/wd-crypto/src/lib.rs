@@ -101,6 +101,24 @@ mod tests {
         assert!(matches!(rx.receive(&old), Err(Error::Replay)));
     }
     #[test]
+    fn malformed_vault_records_do_not_replace_identity_or_trust() {
+        let mut trust = Trust(Memory::default());
+        let peer = Identity::generate();
+        for size in [0, 1, 31, 33, 63, 64, 65] {
+            let bytes = vec![0; size];
+            trust
+                .0
+                .save(&format!("peer-{}", hex::encode(peer.id.0)), &bytes)
+                .unwrap();
+            assert_eq!(trust.pinned(peer.id), Err(Error::Unavailable));
+            if size != 64 {
+                trust.0.save("identity", &bytes).unwrap();
+                assert!(matches!(trust.identity(), Err(Error::Unavailable)));
+                assert_eq!(trust.0 .0["identity"], bytes);
+            }
+        }
+    }
+    #[test]
     fn reconnect_uses_fresh_control_and_media_sessions() {
         let (a, b) = (Identity::generate(), Identity::generate());
         let mut t = Trust(Memory::default());

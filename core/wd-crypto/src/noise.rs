@@ -124,11 +124,11 @@ impl Proof {
         if proof.len() != 144 || self.transport.read_message(proof, &mut msg)? != 128 {
             return Err(Auth);
         }
-        let public = msg[..32].try_into().unwrap();
+        let public = msg[..32].try_into().map_err(|_| Auth)?;
         let key = VerifyingKey::from_bytes(&public).map_err(|_| Auth)?;
         key.verify_strict(
             &signed(&self.hash, !self.initiator, &msg[..64]),
-            &Signature::from_bytes(msg[64..].try_into().unwrap()),
+            &Signature::from_bytes(msg[64..].try_into().map_err(|_| Auth)?),
         )
         .map_err(|_| Auth)?;
         let other = &msg[32..64];
@@ -141,15 +141,17 @@ impl Proof {
         let channel = |id: u8, from: bool| {
             let mut k = Zeroizing::new([0; 32]);
             hk.expand(&[id, from as u8], k.as_mut())
-                .expect("32-byte HKDF output");
-            Direction {
+                .map_err(|_| Error::Unavailable)?;
+            Ok::<_, Error>(Direction {
                 cipher: ChaCha20Poly1305::new((&*k).into()),
                 next: 0,
-            }
+            })
         };
-        let pair = |id| Cipher {
-            tx: channel(id, self.initiator),
-            rx: channel(id, !self.initiator),
+        let pair = |id| {
+            Ok::<_, Error>(Cipher {
+                tx: channel(id, self.initiator)?,
+                rx: channel(id, !self.initiator)?,
+            })
         };
         Ok(Verified {
             peer: self.peer,
@@ -157,13 +159,13 @@ impl Proof {
             keys: Keys {
                 peer: self.peer,
                 fp: fingerprint(&public),
-                signal: pair(0),
-                control: pair(1),
-                media: pair(2),
+                signal: pair(0)?,
+                control: pair(1)?,
+                media: pair(2)?,
                 audio: Some((
-                    pair(3),
+                    pair(3)?,
                     Datagrams {
-                        cipher: pair(4),
+                        cipher: pair(4)?,
                         seen: 0,
                     },
                 )),
@@ -189,7 +191,7 @@ impl Datagrams {
         self.cipher.send(data)
     }
     pub fn receive(&mut self, data: &[u8]) -> Result<Vec<u8>, Error> {
-        let seq = u64::from_be_bytes(data.get(..8).ok_or(Auth)?.try_into().unwrap());
+        let seq = u64::from_be_bytes(*data.first_chunk().ok_or(Auth)?);
         let next = self.cipher.rx.next;
         let age = next.saturating_sub(seq);
         if age > 64 || (age > 0 && self.seen & (1 << (age - 1)) != 0) {
@@ -262,7 +264,7 @@ impl Cipher {
         Ok(out)
     }
     pub fn receive(&mut self, data: &[u8]) -> Result<Vec<u8>, Error> {
-        let n = u64::from_be_bytes(data.get(..8).ok_or(Auth)?.try_into().unwrap());
+        let n = u64::from_be_bytes(*data.first_chunk().ok_or(Auth)?);
         self.open(n, &data[8..])
     }
 }
@@ -292,7 +294,7 @@ impl SignalingCipher for Keys {
         if !(24..=MAX_CONTROL_BYTES).contains(&e.ciphertext.len()) {
             return Err(Auth);
         }
-        let seq = u64::from_be_bytes(e.ciphertext[..8].try_into().unwrap());
+        let seq = u64::from_be_bytes(*e.ciphertext.first_chunk().ok_or(Auth)?);
         let data = self
             .signal
             .rx

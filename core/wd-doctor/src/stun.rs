@@ -37,7 +37,8 @@ fn parse(b: &[u8], tx: &[u8; 12]) -> io::Result<(SocketAddr, Option<SocketAddr>)
         if matches!(kind, 0x20 | 1 | 0x802c | 5) && v.len() == 8 && v[1] == 1 {
             let mask = if kind == 0x20 { COOKIE } else { 0 };
             let port = u16::from_be_bytes([v[2], v[3]]) ^ (mask >> 16) as u16;
-            let ip = Ipv4Addr::from(u32::from_be_bytes(v[4..].try_into().unwrap()) ^ mask);
+            let ip =
+                Ipv4Addr::from(u32::from_be_bytes(v[4..].try_into().map_err(|_| bad())?) ^ mask);
             if port == 0 || ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast() {
                 return Err(bad());
             }
@@ -114,6 +115,19 @@ pub fn discover(uri: &str) -> io::Result<Nat> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn incomplete_stun_attributes_are_rejected() {
+        let mut reply = vec![1, 1, 0, 0];
+        reply.extend(COOKIE.to_be_bytes());
+        reply.extend([4; 12]);
+        reply.extend([0, 1, 0, 8, 0, 1, 0x10, 0x10, 127, 0, 0, 1]);
+        for end in 20..reply.len() {
+            reply[3] = (end - 20) as u8;
+            assert!(parse(&reply[..end], &[4; 12]).is_err());
+        }
+        reply[3] = 12;
+        assert!(parse(&reply, &[4; 12]).is_ok());
+    }
     #[test]
     fn stun_loopback() {
         let s = UdpSocket::bind("127.0.0.1:0").unwrap();

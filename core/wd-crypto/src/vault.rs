@@ -93,8 +93,8 @@ impl<V: Vault> Trust<V> {
                 return Err(Error::Unavailable);
             }
             return Ok(Identity {
-                id: DeviceId(raw[..32].try_into().unwrap()),
-                key: SigningKey::from_bytes(raw[32..].try_into().unwrap()),
+                id: DeviceId(raw[..32].try_into().map_err(|_| Error::Unavailable)?),
+                key: SigningKey::from_bytes(raw[32..].try_into().map_err(|_| Error::Unavailable)?),
             });
         }
         let device = Identity::generate();
@@ -106,12 +106,14 @@ impl<V: Vault> Trust<V> {
     pub fn pinned(&self, id: DeviceId) -> Result<Option<Fingerprint>, Error> {
         self.0
             .load(&label(id))?
-            .map(|data| match data.len() {
-                32 => Ok(Fingerprint(data[..].try_into().unwrap())),
-                64 if fingerprint(data[32..].try_into().unwrap()).0 == data[..32] => {
-                    Ok(Fingerprint(data[..32].try_into().unwrap()))
+            .map(|data| {
+                let (digest, key) = data.split_first_chunk::<32>().ok_or(Error::Unavailable)?;
+                if !key.is_empty()
+                    && fingerprint(key.try_into().map_err(|_| Error::Unavailable)?).0 != *digest
+                {
+                    return Err(Error::Unavailable);
                 }
-                _ => Err(Error::Unavailable),
+                Ok(Fingerprint(*digest))
             })
             .transpose()
     }

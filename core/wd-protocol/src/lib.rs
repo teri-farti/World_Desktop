@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 pub const VERSION: u16 = 2;
 pub const MAX_CONTROL_BYTES: usize = 65536;
+pub const MIN_ENVELOPE_BYTES: usize = 25;
 pub fn wire_config() -> impl bincode::config::Config {
     bincode::config::standard().with_limit::<MAX_CONTROL_BYTES>()
 }
@@ -41,6 +42,7 @@ pub enum Target {
     VirtualDisplay(u64),
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Scope {
     pub target: Target,
     pub permissions: Permissions,
@@ -293,7 +295,7 @@ mod tests {
     }
 
     #[test]
-    fn v1_round_trip() {
+    fn v2_round_trip() {
         let data = bincode::serde::encode_to_vec(
             Packet {
                 version: VERSION,

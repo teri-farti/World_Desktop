@@ -42,6 +42,8 @@ pub struct Abr {
     fps: u16,
     scale: u16,
     good: u16,
+    bad: u8,
+    cooldown: u16,
     baseline: u32,
 }
 impl Abr {
@@ -53,6 +55,8 @@ impl Abr {
             scale: 100,
             profile,
             good: 0,
+            bad: 0,
+            cooldown: 0,
             baseline: 0,
         })
     }
@@ -72,16 +76,17 @@ impl AdaptiveBitrate for Abr {
         use AbrReason::*;
         let mut reason = Stable;
         if s.rtt_us > 0 {
-            self.baseline = if self.baseline == 0 {
-                s.rtt_us
+            // Age the floor so a route change does not cause permanent congestion.
+            if self.baseline == 0 || s.rtt_us < self.baseline {
+                self.baseline = s.rtt_us;
             } else {
-                self.baseline.min(s.rtt_us)
+                self.baseline += (s.rtt_us - self.baseline) / 64;
             }
         }
         if self.profile.adaptive {
             reason = if loss >= 20 {
                 PacketLoss
-            } else if s.rtt_us > self.baseline.saturating_add(35_000) || s.rtt_us > 150_000 {
+            } else if s.rtt_us > self.baseline.saturating_add(35_000) {
                 RttSpike
             } else if s.encode_us > 1_000_000 / self.fps as u32 {
                 EncoderOverload
@@ -90,21 +95,41 @@ impl AdaptiveBitrate for Abr {
             } else {
                 Stable
             };
+            self.cooldown = self.cooldown.saturating_sub(1);
             if reason != Stable {
                 self.good = 0;
+                self.bad = self.bad.saturating_add(1);
+                // Changing the profile restarts FFmpeg. Ignore isolated stalls
+                // and allow the new encoder a quarter-second to settle.
+                if self.bad < 3 || self.cooldown != 0 {
+                    return Decision {
+                        kbps: self.kbps,
+                        reason: Stable,
+                    };
+                }
+                self.bad = 0;
+                self.cooldown = self.fps.div_ceil(4);
                 self.kbps = (self.kbps * 4 / 5).max(128);
                 if reason == EncoderOverload || self.kbps < self.profile.max_kbps / 2 {
                     self.fps = (self.fps * 4 / 5).max(30);
                     self.scale = self.scale.saturating_sub(10).max(50)
                 }
-            } else if self.kbps < self.profile.max_kbps
-                || self.fps < self.profile.fps
-                || self.scale < 100
-            {
+            } else {
+                self.bad = 0;
+                if self.kbps == self.profile.max_kbps
+                    && self.fps == self.profile.fps
+                    && self.scale == 100
+                {
+                    return Decision {
+                        kbps: self.kbps,
+                        reason,
+                    };
+                }
                 self.good += 1;
-                if self.good >= 8 {
+                if self.good >= self.fps.div_ceil(2) {
                     self.good = 0;
                     reason = Recovery;
+                    self.cooldown = self.fps.div_ceil(4);
                     self.kbps = (self.kbps + self.profile.max_kbps / 10).min(self.profile.max_kbps);
                     self.fps = (self.fps + 5).min(self.profile.fps);
                     self.scale = (self.scale + 5).min(100);
@@ -161,16 +186,17 @@ impl Mailbox {
     }
     pub fn register(&self) -> io::Result<(RouteToken, RouteToken)> {
         use io::Read;
-        let mut buf = [0; 64];
-        self.post("register")
-            .send()
-            .and_then(|r| r.error_for_status())
-            .map_err(http)?
-            .read_exact(&mut buf)?;
-        Ok((
-            RouteToken(buf[..32].try_into().unwrap()),
-            RouteToken(buf[32..].try_into().unwrap()),
-        ))
+        let mut reply = self.post("register").send().map_err(http)?;
+        if reply.status() != reqwest::StatusCode::OK {
+            return Err(io::Error::other("Registration failed"));
+        }
+        let (mut route, mut reader) = ([0; 32], [0; 32]);
+        reply.read_exact(&mut route)?;
+        reply.read_exact(&mut reader)?;
+        if reply.read(&mut [0])? != 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok((RouteToken(route), RouteToken(reader)))
     }
     pub fn forward(&self, e: BlindEnvelope) -> io::Result<()> {
         let r = self
@@ -187,15 +213,22 @@ impl Mailbox {
     pub fn receive(&self, id: RouteToken, read: RouteToken) -> io::Result<Option<BlindEnvelope>> {
         use io::Read;
         let mut ciphertext = Vec::new();
-        self.post("receive")
+        let reply = self
+            .post("receive")
             .header("wd-route", hex::encode(id.0))
             .header("wd-read", hex::encode(read.0))
             .send()
-            .and_then(|r| r.error_for_status())
-            .map_err(http)?
-            .take(65537)
+            .map_err(http)?;
+        if reply.status() != reqwest::StatusCode::OK {
+            return Err(io::Error::other("Mailbox unavailable"));
+        }
+        reply
+            .take((wd_protocol::MAX_CONTROL_BYTES + 1) as u64)
             .read_to_end(&mut ciphertext)?;
-        if ciphertext.len() > 65536 {
+        if !ciphertext.is_empty()
+            && !(wd_protocol::MIN_ENVELOPE_BYTES..=wd_protocol::MAX_CONTROL_BYTES)
+                .contains(&ciphertext.len())
+        {
             return Err(io::ErrorKind::InvalidData.into());
         }
         Ok((!ciphertext.is_empty()).then_some(BlindEnvelope {
@@ -222,6 +255,47 @@ impl WakeOnLan for Mailbox {
 mod tests {
     use super::*;
     #[test]
+    fn mailbox_requires_exact_registration_and_bounded_receipts() {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mailbox = Mailbox::new(&format!("http://{}", server.local_addr().unwrap())).unwrap();
+        let worker = std::thread::spawn(move || {
+            for (status, size) in [
+                (200, 63),
+                (200, 65),
+                (302, 64),
+                (200, 64),
+                (200, 24),
+                (200, 65537),
+                (200, 0),
+                (200, 25),
+            ] {
+                let (mut socket, _) = server.accept().unwrap();
+                for line in BufReader::new(&socket).lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                write!(socket, "HTTP/1.1 {status} Response\r\nConnection: close\r\nContent-Length: {size}\r\n\r\n").unwrap();
+                socket.write_all(&vec![4; size]).unwrap();
+            }
+        });
+        for _ in 0..3 {
+            assert!(mailbox.register().is_err());
+        }
+        let (route, reader) = mailbox.register().unwrap();
+        for _ in 0..2 {
+            assert!(mailbox.receive(route, reader).is_err());
+        }
+        assert!(mailbox.receive(route, reader).unwrap().is_none());
+        assert_eq!(
+            mailbox.receive(route, reader).unwrap().unwrap().ciphertext,
+            vec![4; 25]
+        );
+        worker.join().unwrap();
+    }
+
+    #[test]
     fn adaptation_and_recovery() {
         let mut a = Abr::new(VideoProfile {
             width: 1920,
@@ -243,19 +317,69 @@ mod tests {
             bitrate_kbps: 10000,
             reason: AbrReason::Stable,
         };
+        let original = a.profile();
+        for _ in 0..120 {
+            assert_eq!(a.update(&t, 50).reason, AbrReason::Stable);
+            a.update(&t, 0);
+        }
+        assert_eq!(a.profile(), original);
+        for _ in 0..2 {
+            a.update(&t, 50);
+        }
         assert_eq!(a.update(&t, 50).reason, AbrReason::PacketLoss);
-        t.rtt_us = 70000;
+        assert_eq!(a.profile().max_kbps, 8000);
+        t.rtt_us = 90000;
+        for _ in 0..29 {
+            assert_eq!(a.update(&t, 0).kbps, 8000);
+        }
         assert_eq!(a.update(&t, 0).reason, AbrReason::RttSpike);
         t.rtt_us = 15000;
         t.encode_us = 10000;
+        for _ in 0..29 {
+            a.update(&t, 0);
+        }
         assert_eq!(a.update(&t, 0).reason, AbrReason::EncoderOverload);
         assert!(a.profile().width < 1920);
         t.encode_us = 100;
-        for _ in 0..7 {
-            a.update(&t, 0);
+        for _ in 1..a.profile().fps.div_ceil(2) {
+            assert_eq!(a.update(&t, 0).reason, AbrReason::Stable);
         }
         assert_eq!(a.update(&t, 0).reason, AbrReason::Recovery);
+        for _ in 0..600 {
+            a.update(&t, 0);
+        }
+        assert_eq!(a.profile(), original);
+        let mut stable = Abr::new(original.clone()).unwrap();
+        t.rtt_us = 170000;
+        for _ in 0..240 {
+            stable.update(&t, 0);
+        }
+        assert_eq!(stable.profile(), original);
+        t.jitter_us = 16000;
+        for _ in 0..2 {
+            stable.update(&t, 0);
+        }
+        assert_eq!(stable.update(&t, 0).reason, AbrReason::Jitter);
     }
+    #[test]
+    fn wol_loopback_delivers_all_sixteen_mac_repetitions() {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        let std::net::SocketAddr::V4(addr) = socket.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let mac = [2, 3, 4, 5, 6, 7];
+        wake_lan(mac, addr).unwrap();
+        let mut packet = [0; 128];
+        assert_eq!(socket.recv(&mut packet).unwrap(), 102);
+        assert_eq!(&packet[..6], &[255; 6]);
+        for chunk in packet[6..102].chunks_exact(6) {
+            assert_eq!(chunk, mac);
+        }
+    }
+
     #[test]
     fn magic() {
         let b = magic_packet([7; 6]);
