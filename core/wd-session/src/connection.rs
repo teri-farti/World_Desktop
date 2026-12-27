@@ -793,6 +793,10 @@ mod tests {
         ));
     }
 
+    mod loopback {
+        include!("loopback.rs");
+    }
+
     #[tokio::test]
     async fn encrypted_quic_media_and_telemetry() {
         use wd_capture::{Capture, Frame, Pixels};
