@@ -11,19 +11,30 @@
       <stop offset=".76" stop-color="#55ffba" stop-opacity=".34"/>
       <stop offset="1" stop-color="#31ffbc" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="ocean" x2=".3" y2="1">
-      <stop stop-color="#00b67c"/>
-      <stop offset="1" stop-color="#02624c"/>
-    </linearGradient>
   </defs>
   <g id="tile">
     <rect width="1024" height="1024" rx="228" fill="url(#emerald)"/>
     <circle cx="512" cy="512" r="486" fill="url(#glow)"/>
   </g>
-  <g id="globe" transform="rotate(-23 512 512)" stroke="white" fill="none" stroke-width="54">
-    <circle cx="512" cy="512" r="343" fill="url(#ocean)" stroke-width="64"/>
-    <ellipse cx="512" cy="512" rx="157" ry="343"/>
-    <path d="M202 363 Q512 431 822 363 M202 661 Q512 593 822 661"/>
-    <circle cx="855" cy="512" r="71" fill="#baff89" stroke="#027954" stroke-width="30"/>
+  <g id="globe" fill="white">
+    <circle cx="512" cy="512" r="346" fill="none" stroke="white" stroke-width="68"/>
+    <path d="M206 415 Q243 252 411 187 L511 175
+      C518 218 491 242 452 253 L414 264
+      C393 270 384 292 368 310 L340 342
+      C316 370 329 405 361 410
+      C395 417 402 371 437 371
+      C486 371 470 426 509 439
+      L574 458 C597 464 610 483 627 499
+      L661 530 C693 560 679 603 640 610
+      L604 616 Q566 622 559 658
+      C548 710 492 702 489 750
+      C486 795 422 752 420 670
+      C420 622 345 606 345 553
+      C345 510 371 501 328 482
+      L262 456 Q226 444 206 415Z"/>
+    <path d="M815 356 C797 384 782 399 752 412
+      C695 437 704 509 759 521
+      Q783 526 780 567 C775 611 802 632 832 632
+      Q883 473 815 356Z"/>
   </g>
 </svg>

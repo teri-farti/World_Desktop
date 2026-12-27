@@ -21,9 +21,7 @@ def render(path, size, layer="full"):
         if layer == "adaptive":
             svg.set("viewBox", "-192 -192 1408 1408")
         else:
-            globe = svg.find(".//*[@id='globe']")
-            globe[0].set("fill", "none")
-            globe.remove(globe[-1])
+            svg.set("viewBox", "112 112 800 800")
     path.parent.mkdir(parents=True, exist_ok=True)
     data = svg_to_bytes(svg_string=ET.tostring(svg, encoding="unicode"), width=size, height=size)
     path.write_bytes(data)
