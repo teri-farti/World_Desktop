@@ -14,11 +14,11 @@ use windows_capture::{
 };
 #[derive(Default)]
 struct Latest {
-    frame: Mutex<Option<(Instant, Pixels)>>,
+    frame: Mutex<Option<(Instant, Instant, Pixels)>>,
     ready: Condvar,
 }
 impl Latest {
-    fn take(&self) -> io::Result<(Instant, Pixels)> {
+    fn take(&self) -> io::Result<(Instant, Instant, Pixels)> {
         let f = self.frame.lock().map_err(err)?;
         let (mut f, _) = self
             .ready
@@ -51,8 +51,10 @@ impl GraphicsCaptureApiHandler for Handler {
             .map_err(err)?
             .as_nopadding_buffer(&mut scratch)
             .to_vec();
+        let ready = Instant::now();
         *self.0.frame.lock().map_err(err)? = Some((
             start,
+            ready,
             Pixels {
                 width,
                 height,
@@ -123,35 +125,45 @@ impl Capture for Desktop {
         Ok(())
     }
     fn next_frame(&mut self) -> io::Result<Frame<Pixels>> {
-        let (start, surface) = match self.source.as_mut().ok_or(io::ErrorKind::NotConnected)? {
-            Source::Private(read) => (Instant::now(), read()?),
-            Source::Window(_, rx, window, pid) => {
-                if !window.is_valid() || window.process_id().map_err(err)? != *pid {
-                    return Err(io::ErrorKind::PermissionDenied.into());
+        let (start, ready, surface) =
+            match self.source.as_mut().ok_or(io::ErrorKind::NotConnected)? {
+                Source::Private(read) => {
+                    let start = Instant::now();
+                    let pixels = read()?;
+                    (start, Instant::now(), pixels)
                 }
-                rx.take()?
-            }
-            Source::Screen(dxgi) => {
-                let start = Instant::now();
-                let mut frame = dxgi.acquire_next_frame(1000).map_err(err)?;
-                let width = frame.width();
-                let height = frame.height();
-                let mut scratch = Vec::new();
-                let bgra = frame
-                    .buffer()
-                    .map_err(err)?
-                    .as_nopadding_buffer(&mut scratch)
-                    .to_vec();
-                (
-                    start,
-                    Pixels {
-                        width,
-                        height,
-                        bgra,
-                    },
-                )
-            }
-        };
+                Source::Window(_, rx, window, pid) => {
+                    if !window.is_valid() || window.process_id().map_err(err)? != *pid {
+                        return Err(io::ErrorKind::PermissionDenied.into());
+                    }
+                    let frame = rx.take()?;
+                    if !window.is_valid() || window.process_id().map_err(err)? != *pid {
+                        return Err(io::ErrorKind::PermissionDenied.into());
+                    }
+                    frame
+                }
+                Source::Screen(dxgi) => {
+                    let start = Instant::now();
+                    let mut frame = dxgi.acquire_next_frame(1000).map_err(err)?;
+                    let width = frame.width();
+                    let height = frame.height();
+                    let mut scratch = Vec::new();
+                    let bgra = frame
+                        .buffer()
+                        .map_err(err)?
+                        .as_nopadding_buffer(&mut scratch)
+                        .to_vec();
+                    (
+                        start,
+                        Instant::now(),
+                        Pixels {
+                            width,
+                            height,
+                            bgra,
+                        },
+                    )
+                }
+            };
         if !surface.valid() {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -159,7 +171,7 @@ impl Capture for Desktop {
         Ok(Frame {
             sequence: self.sequence,
             start,
-            ready: Instant::now(),
+            ready,
             surface,
         })
     }

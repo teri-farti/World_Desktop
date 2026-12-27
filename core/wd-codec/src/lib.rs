@@ -70,13 +70,17 @@ fn ffmpeg() -> Command {
 }
 struct Encoder {
     input: (u32, u32),
-    child: Child,
+    _child: WorkerProcess,
+    frames: mpsc::SyncSender<Vec<u8>>,
     rx: Receiver<Vec<u8>>,
 }
-impl Drop for Encoder {
+/// Own the subprocess before acquiring any pipe. All failure paths including
+/// startup errors and blocked I/O must close the pipes and reap the child.
+struct WorkerProcess(Child);
+impl Drop for WorkerProcess {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 impl Encoder {
@@ -162,7 +166,7 @@ impl Encoder {
         };
         // The first tee sink announces each access unit's byte count. Both
         // pipes must be drained concurrently with the raw frame writer.
-        let mut child = cmd
+        let child = cmd
             .args([
                 "-f",
                 "tee",
@@ -172,38 +176,53 @@ impl Encoder {
             .stderr(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
-        let mut out = child.stdout.take().unwrap();
-        let meta = child.stderr.take().unwrap();
+        let mut child = WorkerProcess(child);
+        let mut out = child.0.stdout.take().ok_or_else(err)?;
+        let meta = child.0.stderr.take().ok_or_else(err)?;
+        let mut stdin = child.0.stdin.take().ok_or_else(err)?;
+        let (frames, pending) = mpsc::sync_channel::<Vec<u8>>(1);
+        std::thread::Builder::new()
+            .name("wd-encode-input".into())
+            .spawn(move || {
+                for frame in pending {
+                    if stdin.write_all(&frame).is_err() {
+                        break;
+                    }
+                }
+            })?;
         let (tx, rx) = mpsc::sync_channel(1);
-        std::thread::spawn(move || {
-            for line in BufReader::new(meta).lines().map_while(Result::ok) {
-                if !line.starts_with("0,") {
-                    continue;
+        std::thread::Builder::new()
+            .name("wd-encode-output".into())
+            .spawn(move || {
+                for line in BufReader::new(meta).lines().map_while(Result::ok) {
+                    if !line.starts_with("0,") {
+                        continue;
+                    }
+                    let Some(n) = line
+                        .split(',')
+                        .nth(4)
+                        .and_then(|s| s.trim().parse::<usize>().ok())
+                    else {
+                        break;
+                    };
+                    if !(1..=16_777_216).contains(&n) {
+                        break;
+                    }
+                    let mut data = vec![0; n];
+                    if out.read_exact(&mut data).is_err() || tx.send(data).is_err() {
+                        break;
+                    }
                 }
-                let Some(n) = line
-                    .split(',')
-                    .nth(4)
-                    .and_then(|s| s.trim().parse::<usize>().ok())
-                else {
-                    break;
-                };
-                if !(1..=16_777_216).contains(&n) {
-                    break;
-                }
-                let mut data = vec![0; n];
-                if out.read_exact(&mut data).is_err() || tx.send(data).is_err() {
-                    break;
-                }
-            }
-        });
-        Ok(Self { input, child, rx })
+            })?;
+        Ok(Self {
+            input,
+            _child: child,
+            frames,
+            rx,
+        })
     }
-    fn push(&mut self, pix: &Pixels) -> io::Result<Vec<u8>> {
-        self.child
-            .stdin
-            .as_mut()
-            .ok_or_else(err)?
-            .write_all(&pix.bgra)?;
+    fn push(&mut self, pix: Pixels) -> io::Result<Vec<u8>> {
+        self.frames.try_send(pix.bgra).map_err(|_| err())?;
         self.rx
             .recv_timeout(Duration::from_secs(4))
             .map_err(|_| err())
@@ -275,7 +294,7 @@ impl Ffmpeg {
             cmd.args(["-hwaccel", accel]);
         }
         let p = &self.profile;
-        let mut child = cmd
+        let child = cmd
             .args([
                 "-max_pixels",
                 "67108864",
@@ -303,16 +322,41 @@ impl Ffmpeg {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
-        let mut input = child.stdin.take().unwrap();
-        let writer = std::thread::spawn(move || input.write_all(&data));
-        let out = child.wait_with_output()?;
+        let mut child = WorkerProcess(child);
+        let mut input = child.0.stdin.take().ok_or_else(err)?;
+        let output = child.0.stdout.take().ok_or_else(err)?;
+        let size = (p.width * p.height * 4) as usize;
+        let writer = std::thread::Builder::new()
+            .name("wd-decode-input".into())
+            .spawn(move || input.write_all(&data))?;
+        let (tx, rx) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("wd-decode-output".into())
+            .spawn(move || {
+                let mut bgra = Vec::with_capacity(size + 1);
+                let result = output
+                    .take(size as u64 + 1)
+                    .read_to_end(&mut bgra)
+                    .map(|_| bgra);
+                let _ = tx.send(result);
+            })?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        let bgra = rx
+            .recv_timeout(Duration::from_secs(4))
+            .map_err(|_| err())??;
+        while !writer.is_finished() || child.0.try_wait()?.is_none() {
+            if std::time::Instant::now() >= deadline {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
         writer.join().map_err(|_| err())??;
         let pixels = Pixels {
             width: p.width,
             height: p.height,
-            bgra: out.stdout,
+            bgra,
         };
-        if !out.status.success() || !pixels.valid() {
+        if !child.0.wait()?.success() || !pixels.valid() {
             return Err(err());
         }
         Ok(pixels)
@@ -356,8 +400,8 @@ impl VideoCodec for Ffmpeg {
         let data = self
             .worker
             .as_mut()
-            .unwrap()
-            .push(&pix)
+            .ok_or_else(err)?
+            .push(pix)
             .inspect_err(|_| self.worker = None)?;
         Ok(AccessUnit {
             sequence: frame.sequence,
@@ -404,7 +448,9 @@ pub fn probe(b: Backend) -> (bool, bool) {
         adaptive: false,
         codec: Codec::H264,
     };
-    let mut f = Ffmpeg::new(b, profile, Chroma::Yuv420).unwrap();
+    let Ok(mut f) = Ffmpeg::new(b, profile, Chroma::Yuv420) else {
+        return (false, false);
+    };
     let test = f.sample();
     let enc = test.is_ok();
     let test = test.or_else(|_| {

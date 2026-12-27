@@ -49,8 +49,8 @@ impl Capture for Desktop {
             "video/x-raw,format=BGRA,width={},height={},framerate={}/1",
             p.width, p.height, p.fps
         );
-        self.child = Some(
-            c.args([
+        let mut child = c
+            .args([
                 "!",
                 "queue",
                 "leaky=downstream",
@@ -70,12 +70,27 @@ impl Capture for Desktop {
             ])
             .stdout(Stdio::piped())
             .stdin(Stdio::null())
-            .spawn()?,
-        );
-        Ok(())
+            .spawn()?;
+        let stream = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe));
+        self.child = Some(child);
+        self.sequence = 0;
+        // Reuse the bounded latest-frame reader. A stalled GStreamer pipe
+        // must not pin the session thread indefinitely.
+        match stream.and_then(|out| SeatFeed::from_reader(out, p)) {
+            Ok(feed) => {
+                self.feed = Some(feed);
+                Ok(())
+            }
+            Err(e) => {
+                self.stop();
+                Err(e)
+            }
+        }
     }
     fn next_frame(&mut self) -> io::Result<Frame<Pixels>> {
-        let p = &self.profile;
         if let Some(output) = &self.output {
             let start = Instant::now();
             let surface = output()?;
@@ -88,28 +103,11 @@ impl Capture for Desktop {
             });
         }
         if let Some(feed) = &self.feed {
-            let frame = feed.next(self.sequence, Duration::from_secs(3))?;
+            let frame = feed.next(self.sequence, Duration::from_secs(3), self.child.is_some())?;
             self.sequence = frame.sequence;
             return Ok(frame);
         }
-        let start = Instant::now();
-        let mut bgra = vec![0; (p.width * p.height * 4) as usize];
-        self.child
-            .as_mut()
-            .and_then(|c| c.stdout.as_mut())
-            .ok_or(io::ErrorKind::NotConnected)?
-            .read_exact(&mut bgra)?;
-        self.sequence += 1;
-        Ok(Frame {
-            sequence: self.sequence,
-            start,
-            ready: Instant::now(),
-            surface: Pixels {
-                width: p.width,
-                height: p.height,
-                bgra,
-            },
-        })
+        Err(io::ErrorKind::NotConnected.into())
     }
     fn stop(&mut self) {
         self.output = None;
@@ -186,21 +184,30 @@ impl SeatFeed {
         !self.0.closed.load(std::sync::atomic::Ordering::Acquire)
     }
     pub fn wait_ready(&self) -> io::Result<()> {
-        self.next(0, Duration::from_secs(20)).map(|_| ())
+        self.next(0, Duration::from_secs(20), false).map(|_| ())
     }
-    fn next(&self, last: u64, timeout: Duration) -> io::Result<Frame<Pixels>> {
+    fn next(&self, last: u64, timeout: Duration, exclusive: bool) -> io::Result<Frame<Pixels>> {
         let g = self
             .0
             .current
             .lock()
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
-        let (slot, _) = self
+        let (mut slot, wait) = self
             .0
             .ready
             .wait_timeout_while(g, timeout, |f| {
                 self.live() && f.as_ref().is_none_or(|v| v.sequence <= last)
             })
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
+        if wait.timed_out() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        if exclusive {
+            return slot
+                .take()
+                .filter(|v| v.sequence > last)
+                .ok_or(io::ErrorKind::UnexpectedEof.into());
+        }
         let f = slot
             .as_ref()
             .filter(|v| v.sequence > last)
