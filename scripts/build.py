@@ -47,7 +47,11 @@ def windows_bundle(bundle, release):
                                         key=lambda p: p.parents[1].name)
     for dll in Path(crt).glob("*.dll"):
         shutil.copy2(dll, bundle)
-    shutil.copy2(shutil.which("ffmpeg.exe") or "ffmpeg.exe", bundle)
+    ffmpeg = bundle / "ffmpeg.exe"
+    shutil.copy2(os.getenv("WD_FFMPEG") or shutil.which("ffmpeg.exe") or "ffmpeg.exe", ffmpeg)
+    if ffmpeg.stat().st_size < 1_000_000:
+        raise RuntimeError("Set WD_FFMPEG to a standalone executable, not a package manager shim")
+    run(ffmpeg, "-hide_banner", "-version", cwd=bundle)
     shutil.copy2(release / "wd-doctor.exe", bundle)
     for required in ("vcruntime140.dll", "msvcp140.dll", "vcruntime140_1.dll",
                      "flutter_windows.dll", "wd_ffi.dll", "ffmpeg.exe", "data/app.so"):

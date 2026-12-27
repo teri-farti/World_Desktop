@@ -58,7 +58,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $ff = Get-ChildItem "$env:ChocolateyInstall/lib/ffmpeg*/tools" -Recurse -Filter ffmpeg.exe | Select-Object -First 1
           if (!$ff) { throw 'Missing standalone FFmpeg' }
-          $ff.DirectoryName >> $env:GITHUB_PATH
+          "WD_FFMPEG=$($ff.FullName)" >> $env:GITHUB_ENV
       - run: python scripts/build.py ${{ matrix.target }}
       - if: matrix.target == 'linux'
         run: |
