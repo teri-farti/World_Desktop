@@ -11,6 +11,10 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "app"
 DIST = ROOT / "dist"
+VERSION = next(line.split()[1].split("+")[0] for line in
+               (APP / "pubspec.yaml").read_text().splitlines() if line.startswith("version:"))
+if os.getenv("WD_VERSION", VERSION) != VERSION:
+    raise ValueError("Release tag does not match pubspec.yaml")
 
 
 def run(*args, cwd=ROOT):
@@ -45,14 +49,18 @@ def windows_bundle(bundle, release):
         shutil.copy2(dll, bundle)
     shutil.copy2(shutil.which("ffmpeg.exe") or "ffmpeg.exe", bundle)
     shutil.copy2(release / "wd-doctor.exe", bundle)
-    if not (bundle / "vcruntime140.dll").exists():
-        raise RuntimeError("Set WD_CRT_DIR to the Visual C++ x64 CRT directory")
+    for required in ("vcruntime140.dll", "msvcp140.dll", "vcruntime140_1.dll",
+                     "flutter_windows.dll", "wd_ffi.dll", "ffmpeg.exe", "data/app.so"):
+        if not (bundle / required).is_file():
+            raise FileNotFoundError(bundle / required)
+    if (bundle / "wd_ffi.dll").read_bytes() != (release / "wd_ffi.dll").read_bytes():
+        raise RuntimeError("Stale Rust DLL")
     run(bundle / "wd-doctor.exe", "--help", cwd=bundle)
-    shutil.make_archive(str(DIST / "WorldDesktop-win-x64"), "zip", bundle)
+    shutil.make_archive(str(DIST / f"WorldDesktop-{VERSION}-windows-x64-portable"), "zip", bundle)
     compiler = shutil.which("iscc") or next(
         p for base in (Path(os.environ["ProgramFiles(x86)"]), Path(os.environ["LOCALAPPDATA"]) / "Programs")
         if (p := base / "Inno Setup 6/ISCC.exe").exists())
-    run(compiler, "/DVersion=" + os.getenv("WD_VERSION", "0.1.0"), ROOT / "packaging/windows/setup.iss")
+    run(compiler, "/DVersion=" + VERSION, ROOT / "packaging/windows/setup.iss")
 
 
 def android_artifacts():
@@ -76,9 +84,9 @@ def android_artifacts():
                     name = f"lib/{abi}/{lib}"
                     if not split.getinfo(name).file_size or not aab.getinfo("base/" + name).file_size:
                         raise RuntimeError(f"Empty {name}")
-            shutil.copy2(apk, DIST)
+            shutil.copy2(apk, DIST / f"WorldDesktop-{VERSION}-android-{abi}.apk")
             shutil.copy2(targets / triple / "release/wd-doctor", DIST / f"wd-doctor-{abi}")
-    shutil.copy2(bundle, DIST)
+    shutil.copy2(bundle, DIST / f"WorldDesktop-{VERSION}-android.aab")
 
 
 def main():
@@ -91,8 +99,9 @@ def main():
         run("cargo", "build", "--locked", "--release", "-p", "wd-signaling")
         return
     flutter("pub", "get", "--enforce-lockfile")
-    run(sys.executable, ROOT / "scripts/generate_bridge.py")
+    # Release the reviewed, checked-in bindings on every platform.
     if target == "bridge":
+        run(sys.executable, ROOT / "scripts/generate_bridge.py")
         return
     if target == "android":
         run("rustup", "target", "add", "aarch64-linux-android", "armv7-linux-androideabi")

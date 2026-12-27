@@ -10,12 +10,15 @@ permissions:
 jobs:
   rust:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup component add rustfmt clippy
+      - if: runner.os == 'Windows'
+        run: choco install ffmpeg -y --no-progress
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ffmpeg libopus-dev libpipewire-0.3-dev
       - run: ./scripts/check.ps1
