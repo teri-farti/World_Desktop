@@ -47,7 +47,15 @@ class DoctorReport extends StatelessWidget {
                     }[name] ??
                     name,
               ),
-              subtitle: Text(row.substring(name.length).trim()),
+              subtitle: Text(
+                row
+                    .substring(name.length)
+                    .trim()
+                    .replaceFirst('Available("', '')
+                    .replaceFirst('Missing("', '')
+                    .replaceFirst('Inconclusive("', '')
+                    .replaceFirst(RegExp(r'"\)$'), ''),
+              ),
               trailing: IconButton(
                 tooltip: 'Открыть инструкцию',
                 icon: const Icon(Icons.menu_book_outlined),

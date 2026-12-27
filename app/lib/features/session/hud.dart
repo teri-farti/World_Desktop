@@ -51,11 +51,11 @@ class TelemetryHud extends StatelessWidget {
         border: Border.all(color: Colors.white12),
       ),
       child: DefaultTextStyle(
-        style: const TextStyle(
+        style: DefaultTextStyle.of(context).style.copyWith(
           color: Colors.white,
           height: 1.55,
           fontSize: 12,
-          fontFeatures: [FontFeature.tabularFigures()],
+          fontFeatures: const [FontFeature.tabularFigures()],
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -110,7 +110,7 @@ class TelemetryHud extends StatelessWidget {
                 'Джиттер ${(t['jitter_us'] / 1000).toStringAsFixed(1)} мс  •  Потери $loss',
               ),
               Text(
-                "${data['profile']['codec']}  •  ${data['encoder']} → ${data['decoder']}",
+                "${data['profile']['codec']}  •  ${data['encoder']} / ${data['decoder']}",
               ),
               const Text(
                 'Оценка по сумме этапов с полным RTT',

@@ -23,7 +23,49 @@ Widget wrap(Widget child) => MaterialApp(
   theme: desktopTheme(true),
   home: Scaffold(body: SingleChildScrollView(child: child)),
 );
+
+class _TriggerSession extends Live {
+  _TriggerSession() : super('id', 'peer', {'Game': 7}, {}, (_) {});
+  final axes = <List<int>>[];
+
+  @override
+  Future<void> input(Json event) async {
+    axes.add(List<int>.from(event['Pad'][1]['axes']));
+  }
+}
+
 void main() {
+  testWidgets('left and right triggers use independent axes and release', (
+    t,
+  ) async {
+    final app = Desktop()
+      ..layout = [
+        for (final label in ['LT', 'RT'])
+          {
+            'kind': 'pad',
+            'code': '0',
+            'x': label == 'LT' ? 0.1 : 0.7,
+            'y': 0.3,
+            'label': label,
+            'toggle': false,
+          },
+      ];
+    final live = _TriggerSession();
+    addTearDown(live.dispose);
+    await t.pumpWidget(
+      MaterialApp(home: Scaffold(body: Controls(app, live, false))),
+    );
+    await t.tap(find.text('LT'));
+    await t.tap(find.text('RT'));
+    expect(live.axes.map((a) => a.sublist(4)), [
+      [32767, 0],
+      [0, 0],
+      [0, 32767],
+      [0, 0],
+    ]);
+    await app.close();
+  });
+
   test('data directories never fall back to the current directory', () {
     expect(linuxDataHome({}), isNull);
     expect(linuxDataHome({'HOME': ''}), isNull);
@@ -193,7 +235,7 @@ void main() {
     await t.pumpWidget(
       wrap(CouchSlots(const {1: 'A', 2: 'B'}, (a, b) => calls.add((a, b)))),
     );
-    await t.tap(find.text('Swap P1 ↔ P2'));
+    await t.tap(find.text('Поменять P1 и P2'));
     final drag = await t.startGesture(t.getCenter(find.text('B')));
     await drag.moveTo(t.getCenter(find.text('A')));
     await t.pump();

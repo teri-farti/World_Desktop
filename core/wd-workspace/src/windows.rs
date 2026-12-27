@@ -856,6 +856,49 @@ fn check_private_acl(container: &Container, pid: u32) -> io::Result<()> {
     }
     Ok(())
 }
+/// Exercise WGC and the current monitor without persisting or transmitting any pixels.
+#[test]
+#[ignore = "requires an interactive Windows desktop and captures local frames in memory"]
+fn interactive_capture_smoke() -> io::Result<()> {
+    use wd_capture::{Capture, Desktop};
+    let mut capture = Desktop::default();
+    let display = monitors()?.into_iter().next().ok_or_else(denied)?;
+    capture.start(Target::Physical(display as u64))?;
+    assert!(capture.next_frame()?.surface.valid());
+    capture.stop();
+    // Only the synthetic window is shared in the second part.
+    let window = unsafe {
+        CreateWindowExW(
+            WS_EX_NOACTIVATE,
+            wide("STATIC").as_ptr(),
+            wide("World Desktop capture test").as_ptr(),
+            WS_POPUP | WS_VISIBLE | windows_sys::Win32::System::SystemServices::SS_WHITERECT,
+            20,
+            20,
+            320,
+            200,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null(),
+        )
+    };
+    if window.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let frame = capture
+        .start(Target::Window(window as u64))
+        .and_then(|_| capture.next_frame());
+    unsafe {
+        check(DestroyWindow(window))?;
+    }
+    let pixels = frame?.surface;
+    assert!(pixels.valid() && pixels.width <= 640 && pixels.height <= 400);
+    assert!(capture.next_frame().is_err());
+    capture.stop();
+    Ok(())
+}
+
 /// Opt in on a desktop Windows runner with profile creation available.
 /// This uses a transient no-capability profile and a Windows system dialog.
 /// Job and profile cleanup run on success and on a failed assertion alike.

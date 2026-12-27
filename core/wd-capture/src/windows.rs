@@ -6,7 +6,7 @@ use std::{
 };
 use windows_capture::{
     capture::{CaptureControl, Context, GraphicsCaptureApiHandler},
-    dxgi_duplication_api::{DxgiDuplicationApi, DxgiDuplicationFormat},
+    dxgi_duplication_api::{DxgiDuplicationApi, DxgiDuplicationFormat, Error as DxgiError},
     graphics_capture_api::InternalCaptureControl,
     monitor::Monitor,
     settings::*,
@@ -18,11 +18,11 @@ struct Latest {
     ready: Condvar,
 }
 impl Latest {
-    fn take(&self) -> io::Result<(Instant, Instant, Pixels)> {
+    fn take(&self, timeout: Duration) -> io::Result<(Instant, Instant, Pixels)> {
         let f = self.frame.lock().map_err(err)?;
         let (mut f, _) = self
             .ready
-            .wait_timeout_while(f, Duration::from_secs(2), |slot| slot.is_none())
+            .wait_timeout_while(f, timeout, |slot| slot.is_none())
             .map_err(err)?;
         f.take().ok_or_else(|| io::ErrorKind::TimedOut.into())
     }
@@ -69,11 +69,13 @@ enum Source {
     Private(Box<dyn Fn() -> io::Result<Pixels> + Send>),
     Window(CaptureControl<Handler, io::Error>, Tx, Window, u32),
     Screen(Box<DxgiDuplicationApi>),
+    Monitor(CaptureControl<Handler, io::Error>, Tx),
 }
 #[derive(Default)]
 pub struct Desktop {
     source: Option<Source>,
     sequence: u64,
+    previous: Option<Pixels>,
 }
 impl Desktop {
     /// Use the workspace's verified window provider. Never fall back to a monitor.
@@ -115,16 +117,36 @@ impl Capture for Desktop {
             }
             Target::Physical(id) | Target::VirtualDisplay(id) => {
                 let monitor = Monitor::from_raw_hmonitor(id as _);
-                Source::Screen(Box::new(
-                    DxgiDuplicationApi::new_options(monitor, &[DxgiDuplicationFormat::Bgra8])
-                        .map_err(err)?,
-                ))
+                match DxgiDuplicationApi::new_options(monitor, &[DxgiDuplicationFormat::Bgra8]) {
+                    Ok(dxgi) => Source::Screen(Box::new(dxgi)),
+                    Err(_) => {
+                        // Hybrid GPUs can put the requested display on another adapter.
+                        // WGC must use exactly the same HMONITOR, never the default display.
+                        let rx = Arc::new(Latest::default());
+                        let settings = Settings::new(
+                            monitor,
+                            CursorCaptureSettings::Default,
+                            DrawBorderSettings::Default,
+                            SecondaryWindowSettings::Exclude,
+                            MinimumUpdateIntervalSettings::Default,
+                            DirtyRegionSettings::Default,
+                            ColorFormat::Bgra8,
+                            rx.clone(),
+                        );
+                        Source::Monitor(Handler::start_free_threaded(settings).map_err(err)?, rx)
+                    }
+                }
             }
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         });
         Ok(())
     }
     fn next_frame(&mut self) -> io::Result<Frame<Pixels>> {
+        let timeout = if self.previous.is_some() {
+            Duration::from_millis(80)
+        } else {
+            Duration::from_secs(2)
+        };
         let (start, ready, surface) =
             match self.source.as_mut().ok_or(io::ErrorKind::NotConnected)? {
                 Source::Private(read) => {
@@ -132,36 +154,54 @@ impl Capture for Desktop {
                     let pixels = read()?;
                     (start, Instant::now(), pixels)
                 }
-                Source::Window(_, rx, window, pid) => {
+                Source::Monitor(handle, rx) => {
+                    let result = rx.take(timeout);
+                    if handle.is_finished() {
+                        return Err(io::ErrorKind::NotConnected.into());
+                    }
+                    desktop_frame(&mut self.previous, result)?
+                }
+                Source::Window(handle, rx, window, pid) => {
                     if !window.is_valid() || window.process_id().map_err(err)? != *pid {
                         return Err(io::ErrorKind::PermissionDenied.into());
                     }
-                    let frame = rx.take()?;
-                    if !window.is_valid() || window.process_id().map_err(err)? != *pid {
+                    let frame = rx.take(timeout);
+                    if handle.is_finished()
+                        || !window.is_valid()
+                        || window.process_id().map_err(err)? != *pid
+                    {
                         return Err(io::ErrorKind::PermissionDenied.into());
                     }
-                    frame
+                    desktop_frame(&mut self.previous, frame)?
                 }
                 Source::Screen(dxgi) => {
                     let start = Instant::now();
-                    let mut frame = dxgi.acquire_next_frame(1000).map_err(err)?;
-                    let width = frame.width();
-                    let height = frame.height();
-                    let mut scratch = Vec::new();
-                    let bgra = frame
-                        .buffer()
-                        .map_err(err)?
-                        .as_nopadding_buffer(&mut scratch)
-                        .to_vec();
-                    (
-                        start,
-                        Instant::now(),
-                        Pixels {
-                            width,
-                            height,
-                            bgra,
-                        },
-                    )
+                    let update = (|| {
+                        let mut frame = dxgi
+                            .acquire_next_frame(timeout.as_millis() as u32)
+                            .map_err(|error| match error {
+                                DxgiError::Timeout => io::ErrorKind::TimedOut.into(),
+                                other => err(other),
+                            })?;
+                        let width = frame.width();
+                        let height = frame.height();
+                        let mut scratch = Vec::new();
+                        let bgra = frame
+                            .buffer()
+                            .map_err(err)?
+                            .as_nopadding_buffer(&mut scratch)
+                            .to_vec();
+                        Ok((
+                            start,
+                            Instant::now(),
+                            Pixels {
+                                width,
+                                height,
+                                bgra,
+                            },
+                        ))
+                    })();
+                    desktop_frame(&mut self.previous, update)?
                 }
             };
         if !surface.valid() {
@@ -176,11 +216,62 @@ impl Capture for Desktop {
         })
     }
     fn stop(&mut self) {
-        if let Some(Source::Window(handle, ..)) = self.source.take() {
+        self.previous = None;
+        if let Some(Source::Window(handle, ..) | Source::Monitor(handle, _)) = self.source.take() {
             let _ = handle.stop();
         }
     }
 }
+// Both APIs may skip unchanged frames. Continue servicing input on an idle
+// desktop. Only an explicit timeout may reuse the last image of this source.
+fn desktop_frame(
+    previous: &mut Option<Pixels>,
+    update: io::Result<(Instant, Instant, Pixels)>,
+) -> io::Result<(Instant, Instant, Pixels)> {
+    match update {
+        Ok((start, ready, image)) if image.valid() => {
+            *previous = Some(image.clone());
+            Ok((start, ready, image))
+        }
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+            let start = Instant::now();
+            let still = previous.clone().ok_or(e)?;
+            Ok((start, Instant::now(), still))
+        }
+        other => {
+            *previous = None;
+            other.and_then(|_| Err(io::ErrorKind::InvalidData.into()))
+        }
+    }
+}
+
+#[test]
+fn unchanged_desktop_survives_timeout_but_never_reuses_a_revoked_frame() {
+    let mut capture = Desktop::default();
+    let idle = || Err(io::ErrorKind::TimedOut.into());
+    let pixels = Pixels {
+        width: 1,
+        height: 1,
+        bgra: vec![1, 2, 3, 255],
+    };
+    assert!(desktop_frame(&mut capture.previous, idle()).is_err());
+    let now = Instant::now();
+    desktop_frame(&mut capture.previous, Ok((now, now, pixels.clone()))).unwrap();
+    assert_eq!(
+        desktop_frame(&mut capture.previous, idle()).unwrap().2.bgra,
+        pixels.bgra
+    );
+    assert!(desktop_frame(
+        &mut capture.previous,
+        Err(io::ErrorKind::PermissionDenied.into())
+    )
+    .is_err());
+    assert!(desktop_frame(&mut capture.previous, idle()).is_err());
+    capture.previous = Some(pixels);
+    capture.stop();
+    assert!(capture.previous.is_none());
+}
+
 impl Drop for Desktop {
     fn drop(&mut self) {
         self.stop()

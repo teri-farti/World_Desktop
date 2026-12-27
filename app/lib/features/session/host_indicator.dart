@@ -65,7 +65,7 @@ class CouchSlots extends StatelessWidget {
         gap,
         OutlinedButton.icon(
           icon: const Icon(Icons.swap_horiz),
-          label: const Text('Swap P1 ↔ P2'),
+          label: const Text('Поменять P1 и P2'),
           onPressed: players[1] != null && players[2] != null
               ? () => swap(1, 2)
               : null,

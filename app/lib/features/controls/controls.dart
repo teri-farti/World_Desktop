@@ -71,8 +71,8 @@ class _ControlsState extends State<Controls> {
           'Mouse': {'dx': 0, 'dy': 0, 'buttons': mouse},
         });
       case 'pad':
-        if (b['label'] == 'LT') {
-          axes[4] = down ? 32767 : 0;
+        if (b['label'] == 'LT' || b['label'] == 'RT') {
+          axes[b['label'] == 'LT' ? 4 : 5] = down ? 32767 : 0;
         } else {
           buttons = down ? buttons | code : buttons & ~code;
         }
@@ -125,7 +125,11 @@ class _ControlsState extends State<Controls> {
               children: [
                 picker('Тип', types, kind, (v) => change(() => kind = v)),
                 gap,
-                field('Подпись • LT для курка', label, (v) => label = v),
+                field(
+                  'Подпись • LT или RT для курков',
+                  label,
+                  (v) => label = v,
+                ),
                 gap,
                 if (kind != 'ptt')
                   field(
