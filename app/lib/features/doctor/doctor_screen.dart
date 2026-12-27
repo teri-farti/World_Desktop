@@ -7,6 +7,15 @@ class DoctorReport extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Column(
     children: [
+      if (rows.any((row) => row.contains(' Missing')))
+        const ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(Icons.info_outline),
+          title: Text('Базовый режим'),
+          subtitle: Text(
+            'Без ускорителя включите программный кодек. Если нет драйверов, выберите окно и отключите геймпад и виртуальный звук. Доступ к экрану выдаётся отдельно.',
+          ),
+        ),
       for (final row in rows)
         Builder(
           builder: (c) {

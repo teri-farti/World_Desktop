@@ -165,7 +165,13 @@ class Desktop extends Cubit<int> {
     final path = folder;
     if (path == null) return;
     final prefs = await Preferences.read(path);
-    if (prefs == null || isClosed) return;
+    if (isClosed) return;
+    if (prefs == null) {
+      if (!await File('${path.path}/preferences.json').exists()) {
+        await flushPreferences();
+      }
+      return;
+    }
     dark = prefs.dark;
     hotkey = prefs.hotkey;
     video.addAll(prefs.video);
@@ -218,7 +224,7 @@ class Desktop extends Cubit<int> {
       await run(restorePreferences);
       if (isClosed) return;
       identity = jsonDecode(await api.device());
-      await reloadContacts();
+      await run(reloadContacts);
       native.setMethodCallHandler(platformEvent);
       events = api.events().listen(
         (line) => run(() => handle(jsonDecode(line))),
@@ -499,6 +505,15 @@ class Desktop extends Cubit<int> {
     busy = true;
     update();
     try {
+      if (Platform.isAndroid) {
+        if (transport == 'bluetooth-pan' &&
+            await native.invokeMethod<bool>('bluetoothPermission') != true) {
+          throw 'Разрешите доступ к устройствам Bluetooth или выберите TCP по Wi-Fi.';
+        }
+        if (await native.invokeMethod<bool>('notificationPermission') != true) {
+          notify('Уведомления отключены. Завершайте сеанс в приложении.');
+        }
+      }
       var secret = credential.trim();
       if (method == 'invite' && secret.length == 43)
         secret = hex(base64Url.decode('$secret='));

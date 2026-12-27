@@ -25,6 +25,23 @@ public final class MainActivity extends FlutterActivity {
   private String focused;
   private boolean writing, tracking;
   private MethodChannel.Result permission;
+  private boolean askedNotifications;
+
+  private void ask(String name, MethodChannel.Result result) {
+    if (checkSelfPermission(name) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+      result.success(true);
+    } else if (permission != null) {
+      result.success(false);
+    } else {
+      permission = result;
+      try {
+        requestPermissions(new String[]{name}, 418);
+      } catch (RuntimeException e) {
+        permission = null;
+        throw e;
+      }
+    }
+  }
   @Override public void onRequestPermissionsResult(int code,String[] names,int[] grants) {
     super.onRequestPermissionsResult(code,names,grants);
     if (code == 418 && permission != null) {
@@ -115,16 +132,21 @@ public final class MainActivity extends FlutterActivity {
               }
             });
             return;
-          case "recordPermission": {
-            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED) result.success(true);
-            else if (permission != null) result.success(false);
-            else {
-              permission=result;
-              requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO},418);
-            }
+          case "recordPermission":
+            ask(android.Manifest.permission.RECORD_AUDIO, result);
             return;
-          }
+          case "bluetoothPermission":
+            if (android.os.Build.VERSION.SDK_INT >= 31)
+              ask(android.Manifest.permission.BLUETOOTH_CONNECT, result);
+            else result.success(true);
+            return;
+          case "notificationPermission":
+            if (android.os.Build.VERSION.SDK_INT >= 33 && !askedNotifications) {
+              askedNotifications = true;
+              ask(android.Manifest.permission.POST_NOTIFICATIONS, result);
+            } else result.success(getSystemService(android.app.NotificationManager.class)
+                .areNotificationsEnabled());
+            return;
           case "audio": {
             boolean listen = call.argument("listen");
             boolean mic = call.argument("mic");
@@ -282,6 +304,7 @@ public final class MainActivity extends FlutterActivity {
   public void cleanUpFlutterEngine(FlutterEngine engine) {
     stopInput();
     for (String id : outputs.keySet().toArray(new String[0])) detach(id);
+    if (permission != null) { permission.success(false); permission = null; }
     channel.setMethodCallHandler(null);
     worker.shutdown();
     super.cleanUpFlutterEngine(engine);

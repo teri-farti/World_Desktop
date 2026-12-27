@@ -64,6 +64,19 @@ fn err() -> io::Error {
     io::Error::other("FFmpeg codec unavailable or invalid packet")
 }
 fn ffmpeg() -> Command {
+    // A portable bundle must also work from an unrelated working directory.
+    #[cfg(windows)]
+    let mut c = {
+        use std::os::windows::process::CommandExt;
+        let bundled = std::env::current_exe()
+            .ok()
+            .map(|p| p.with_file_name("ffmpeg.exe"))
+            .filter(|p| p.is_file());
+        let mut command = Command::new(bundled.unwrap_or_else(|| "ffmpeg.exe".into()));
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        command
+    };
+    #[cfg(not(windows))]
     let mut c = Command::new("ffmpeg");
     c.args(["-nostdin", "-loglevel", "quiet", "-hide_banner"]);
     c
@@ -488,6 +501,14 @@ fn software_loopback() {
         Chroma::Yuv420,
     )
     .unwrap();
+    // The desktop FFmpeg distribution has no Android MediaCodec encoder.
+    #[cfg(any(windows, target_os = "linux"))]
+    assert_eq!(
+        codec
+            .configure(Backend::MediaCodec, codec.profile.clone(), true)
+            .unwrap(),
+        Backend::Software
+    );
     for width in [128, 128, 96, 128] {
         codec
             .reconfigure(VideoProfile {

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../../core/theme/theme.dart';
+import '../session/host_indicator.dart';
 import '../../core/ffi/engine.dart';
 import '../../core/ffi/generated/api.dart' as api;
 
@@ -67,7 +68,12 @@ class _WorkspacesState extends State<Workspaces> {
     try {
       if (Platform.isLinux && kind != 'monitor' && uid < 1)
         throw 'Укажите UID отдельного пользователя';
-      final display = await api.createDisplay(video: jsonEncode(app.video));
+      final BigInt display;
+      try {
+        display = await api.createDisplay(video: jsonEncode(app.video));
+      } catch (e) {
+        throw 'Виртуальный экран недоступен. Проверьте wd-doctor или выберите отдельное окно. $e';
+      }
       String? seat;
       try {
         if (kind != 'monitor')
@@ -97,79 +103,105 @@ class _WorkspacesState extends State<Workspaces> {
         ),
       ])
     else ...[
-      Panel(heading: 'Создать рабочее место', icon: Icons.add_to_queue, [
-        if (Platform.isLinux) ...[
-          field(
-            'UID изолированного пользователя',
-            '',
-            (s) => uid = int.tryParse(s) ?? 0,
-          ),
-          gap,
-        ],
-        for (final e in const {
-          'game': 'Игровой стол',
-          'guest': 'Гостевой стол в песочнице',
-          'monitor': 'Кастомный виртуальный монитор',
-        }.entries)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: OutlinedButton.icon(
-              onPressed: pending ? null : () => app.run(() => create(e.key)),
-              icon: Icon(
-                e.key == 'game'
-                    ? Icons.sports_esports_outlined
-                    : e.key == 'guest'
-                    ? Icons.shield_outlined
-                    : Icons.desktop_windows_outlined,
+      Columns(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Panel(heading: 'Создать рабочее место', icon: Icons.add_to_queue, [
+              if (Platform.isLinux) ...[
+                field(
+                  'UID изолированного пользователя',
+                  '',
+                  (s) => uid = int.tryParse(s) ?? 0,
+                ),
+                gap,
+              ],
+              for (final e in const {
+                'game': 'Игровой стол',
+                'guest': 'Гостевой стол в песочнице',
+                'monitor': 'Кастомный виртуальный монитор',
+              }.entries)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: OutlinedButton.icon(
+                    onPressed: pending
+                        ? null
+                        : () => app.run(() => create(e.key)),
+                    icon: Icon(
+                      e.key == 'game'
+                          ? Icons.sports_esports_outlined
+                          : e.key == 'guest'
+                          ? Icons.shield_outlined
+                          : Icons.desktop_windows_outlined,
+                    ),
+                    label: Text(e.value),
+                  ),
+                ),
+              if (pending) const LinearProgressIndicator(),
+              const Text(
+                'Игровой и гостевой столы используют изолированный запуск. Для общих геймпадов выберите окно игры на основном столе.',
               ),
-              label: Text(e.value),
+              gap,
+              TextButton(
+                onPressed: () => app.go(8),
+                child: Text(
+                  "${app.video['width']} × ${app.video['height']}  •  ${app.video['fps']} Гц   /   Настроить",
+                ),
+              ),
+              field(
+                'Восстановление после разрыва • 0–300 с',
+                app.video['grace'].toString(),
+                (v) {
+                  app.video['grace'] = (int.tryParse(v) ?? 15).clamp(0, 300);
+                  app.savePreferences();
+                },
+              ),
+            ]),
+            gap,
+            TextButton.icon(
+              icon: const Icon(Icons.health_and_safety_outlined),
+              onPressed: () => app.go(6),
+              label: const Text('Диагностика драйверов • wd-doctor'),
             ),
-          ),
-        if (pending) const LinearProgressIndicator(),
-        const Text(
-          'Игровой и гостевой столы используют изолированный запуск. Для общих геймпадов выберите окно игры на основном столе.',
+          ],
         ),
-        gap,
-        TextButton(
-          onPressed: () => app.go(8),
-          child: Text(
-            "${app.video['width']} × ${app.video['height']}  •  ${app.video['fps']} Гц   /   Настроить",
-          ),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            CouchSlots.forHost(app),
+            for (final seat in app.seats) ...[
+              gap,
+              Panel(heading: seat.name, icon: Icons.monitor, [
+                if (seat.id != null)
+                  FilledButton.icon(
+                    onPressed: () => app.run(() async {
+                      final path = await ask(
+                        context,
+                        'Абсолютный путь к приложению',
+                      );
+                      if (path != null)
+                        await api.launchApp(seatId: seat.id!, path: path);
+                    }),
+                    icon: const Icon(Icons.play_arrow),
+                    label: const Text('Запустить приложение'),
+                  ),
+                TextButton(
+                  onPressed: () => app.run(() async {
+                    if (app.incoming.any(
+                      (c) => jsonEncode(c.target) == seat.source.key,
+                    ))
+                      throw 'Сначала отключите участников';
+                    await api.destroyDisplay(id: seat.display);
+                    app.seats.remove(seat);
+                    app.update();
+                  }),
+                  child: const Text('Закрыть стол'),
+                ),
+              ]),
+            ],
+          ],
         ),
-        field(
-          'Восстановление после разрыва • 0–300 с',
-          app.video['grace'].toString(),
-          (v) {
-            app.video['grace'] = (int.tryParse(v) ?? 15).clamp(0, 300);
-            app.savePreferences();
-          },
-        ),
-      ]),
-      for (final seat in app.seats)
-        Panel(heading: seat.name, icon: Icons.monitor, [
-          if (seat.id != null)
-            FilledButton.icon(
-              onPressed: () => app.run(() async {
-                final path = await ask(context, 'Абсолютный путь к приложению');
-                if (path != null)
-                  await api.launchApp(seatId: seat.id!, path: path);
-              }),
-              icon: const Icon(Icons.play_arrow),
-              label: const Text('Запустить приложение'),
-            ),
-          TextButton(
-            onPressed: () => app.run(() async {
-              if (app.incoming.any(
-                (c) => jsonEncode(c.target) == seat.source.key,
-              ))
-                throw 'Сначала отключите участников';
-              await api.destroyDisplay(id: seat.display);
-              app.seats.remove(seat);
-              app.update();
-            }),
-            child: const Text('Закрыть стол'),
-          ),
-        ]),
+      ),
       Panel(heading: 'Перенос окна', icon: Icons.open_in_new, [
         const Text(
           'Откройте окно на исходном мониторе и нажмите сочетание для отправки в сеанс на виртуальном мониторе.',

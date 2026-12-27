@@ -90,6 +90,17 @@ pub struct Journal<V> {
 }
 impl<V: Vault> Journal<V> {
     pub fn open(path: impl AsRef<Path>, vault: V) -> io::Result<Self> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let mut dirs = std::fs::DirBuilder::new();
+            dirs.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                dirs.mode(0o700);
+            }
+            dirs.create(parent)?;
+        }
         let mut options = OpenOptions::new();
         options.create(true).read(true).append(true);
         #[cfg(unix)]
@@ -304,6 +315,23 @@ mod tests {
         drop(j);
         std::fs::write(&path, &bytes).unwrap();
         assert!(Journal::open(&path, anchor).is_err());
+    }
+
+    #[test]
+    fn first_launch_creates_private_nested_log_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Иван Петров/World Desktop/sessions.wda");
+        let anchor = Anchor::default();
+        for _ in 0..2 {
+            assert_eq!(Journal::open(&path, anchor.clone()).unwrap().count(), 0);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for entry in [path.as_path(), path.parent().unwrap()] {
+                assert_eq!(entry.metadata().unwrap().permissions().mode() & 0o077, 0);
+            }
+        }
     }
 
     #[test]

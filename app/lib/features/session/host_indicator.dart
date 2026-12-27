@@ -8,6 +8,11 @@ import 'exchange.dart';
 
 class CouchSlots extends StatelessWidget {
   const CouchSlots(this.players, this.swap, {super.key});
+  factory CouchSlots.forHost(Desktop app) => CouchSlots({
+    for (final c in app.incoming)
+      if (c.slot != null) int.parse(c.slot![1]): app.name(c.peer),
+  }, (a, b) => app.run(() => api.swapGamepadSlots(slotA: a, slotB: b)));
+
   final Map<int, String> players;
   final void Function(int, int) swap;
   @override
@@ -157,10 +162,6 @@ class HostIndicator extends StatelessWidget {
           ]),
         ],
       ),
-    if (app.incoming.isNotEmpty)
-      CouchSlots({
-        for (final c in app.incoming)
-          if (c.slot != null) int.parse(c.slot![1]): app.name(c.peer),
-      }, (a, b) => app.run(() => api.swapGamepadSlots(slotA: a, slotB: b))),
+    if (app.incoming.isNotEmpty) CouchSlots.forHost(app),
   ]);
 }

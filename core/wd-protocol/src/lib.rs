@@ -255,8 +255,8 @@ impl VideoProfile {
     pub fn validate(&self) -> std::io::Result<()> {
         if !(64..=8192).contains(&self.width)
             || !(64..=8192).contains(&self.height)
-            || self.width % 2 != 0
-            || self.height % 2 != 0
+            || !self.width.is_multiple_of(2)
+            || !self.height.is_multiple_of(2)
             || !(30..=240).contains(&self.fps)
             || !(128..=500_000).contains(&self.max_kbps)
         {
