@@ -24,7 +24,7 @@ fn ipc(kind: u32, command: &str) -> io::Result<Value> {
     stream.write_all(command.as_bytes())?;
     let mut head = [0; 14];
     stream.read_exact(&mut head)?;
-    let len = u32::from_ne_bytes(head[6..10].try_into().unwrap()) as usize;
+    let len = u32::from_ne_bytes(head[6..10].try_into().map_err(|_| denied())?) as usize;
     if &head[..6] != b"i3-ipc" || head[10..] != kind.to_ne_bytes() || len > 16 * 1024 * 1024 {
         return Err(denied());
     }
@@ -280,10 +280,17 @@ impl WindowTransfer {
         s.pid.try_into().map_err(|_| denied())
     }
     pub fn send(&mut self, from: u64, to: u64) -> io::Result<u64> {
+        let tree = ipc(4, "")?;
+        if self
+            .0
+            .as_ref()
+            .is_some_and(|s| find(&tree, Some(s.window)).is_none_or(|v| v["pid"] != s.pid))
+        {
+            self.0 = None;
+        }
         if self.0.is_some() || from == to {
             return Err(denied());
         }
-        let tree = ipc(4, "")?;
         let node = find(display(&tree, from)?, None).ok_or_else(denied)?;
         let window = node["id"].as_u64().ok_or_else(denied)?;
         let pid = node["pid"].as_u64().ok_or_else(denied)?;
@@ -319,6 +326,7 @@ impl WindowTransfer {
         let tree = ipc(4, "")?;
         let win = s.window;
         if find(display(&tree, s.to)?, Some(win)).is_none_or(|v| v["pid"] != s.pid) {
+            self.0 = None;
             return Err(denied());
         }
         let name = display(&tree, s.from)?["name"]

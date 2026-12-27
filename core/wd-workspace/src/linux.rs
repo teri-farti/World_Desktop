@@ -200,11 +200,11 @@ impl Native {
         if self.child.is_some() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        let mut child = self.command(app)?.spawn()?;
-        let mut input = child.stdin.take().expect("piped stdin");
-        let out = child.stdout.take().expect("piped stdout");
-        self.child = Some(child);
+        self.child = Some(self.command(app)?.spawn()?);
         let init = (|| {
+            let child = self.child.as_mut().ok_or(io::ErrorKind::NotConnected)?;
+            let mut input = child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
+            let out = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
             let (tx, rx) = sync_channel::<String>(256);
             let audio = wd_audio::SeatBus::new(tx.clone());
             self.audio = Some(audio.clone());

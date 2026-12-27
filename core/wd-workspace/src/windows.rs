@@ -62,6 +62,12 @@ impl WindowTransfer {
         Ok(pid)
     }
     pub fn send(&mut self, from: u64, to: u64) -> io::Result<u64> {
+        if let Some((hwnd, pid, _, _)) = self.saved {
+            let mut current = 0;
+            if unsafe { GetWindowThreadProcessId(hwnd as _, &mut current) } == 0 || current != pid {
+                self.saved = None;
+            }
+        }
         if self.saved.is_some() || from == to {
             return Err(denied());
         }
@@ -105,6 +111,7 @@ impl WindowTransfer {
         let mut current = 0;
         unsafe {
             if GetWindowThreadProcessId(h as _, &mut current) == 0 || current != pid {
+                self.saved = None;
                 return Err(denied());
             }
             check(SetWindowPos(
@@ -778,6 +785,77 @@ fn private_desktop_renders_only_its_test_window() {
                 .any(|p| p[..3] == [255, 255, 255])
     );
 }
+#[test]
+fn closed_transfer_does_not_block_the_next_move() {
+    let mut transfer = WindowTransfer {
+        saved: Some((0, 0, RECT::default(), 0)),
+    };
+    assert!(transfer.restore().is_err());
+    assert!(transfer.saved.is_none());
+}
+
+// Evaluate synthetic descriptors only. No user files or token impersonation.
+#[cfg(test)]
+fn check_private_acl(container: &Container, pid: u32) -> io::Result<()> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let process = OwnedHandle::from_raw_handle(handle);
+        let mut token = null_mut();
+        check(OpenProcessToken(
+            process.as_raw_handle(),
+            TOKEN_DUPLICATE | TOKEN_QUERY,
+            &mut token,
+        ))?;
+        let token = OwnedHandle::from_raw_handle(token);
+        let mut client = null_mut();
+        check(DuplicateToken(
+            token.as_raw_handle(),
+            SecurityIdentification,
+            &mut client,
+        ))?;
+        let client = OwnedHandle::from_raw_handle(client);
+        let owner = token_sid(GetCurrentProcess(), TokenUser)?;
+        let guest = sid_text(container.sid as _)?;
+        let read_data = 1;
+        for (extra, expected) in [
+            (String::new(), false),
+            (format!("(A;;0x1;;;{guest})"), true),
+        ] {
+            let acl = wide(&format!("O:{owner}G:SYD:P(A;;0x1;;;{owner}){extra}"));
+            let mut descriptor = null_mut();
+            check(
+                Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    acl.as_ptr(),
+                    Authorization::SDDL_REVISION_1,
+                    &mut descriptor,
+                    null_mut(),
+                ),
+            )?;
+            let mut privileges = [0usize; 128];
+            let mut size = size_of_val(&privileges) as u32;
+            let (mut granted, mut status) = (0, 0);
+            let result = check(AccessCheck(
+                descriptor,
+                client.as_raw_handle(),
+                read_data,
+                &GENERIC_MAPPING::default(),
+                privileges.as_mut_ptr().cast(),
+                &mut size,
+                &mut granted,
+                &mut status,
+            ));
+            LocalFree(descriptor);
+            result?;
+            assert_eq!(status != 0, expected);
+            assert_eq!(granted & read_data != 0, expected);
+        }
+    }
+    Ok(())
+}
 /// Opt in on a desktop Windows runner with profile creation available.
 /// This uses a transient no-capability profile and a Windows system dialog.
 /// Job and profile cleanup run on success and on a failed assertion alike.
@@ -805,6 +883,7 @@ fn isolated_process_window() -> io::Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(100));
     };
     assert!(container.owns(pid));
+    check_private_acl(&container, pid)?;
     assert!(!container.owns(std::process::id()));
     let seat = WorkspaceId([4; 16]);
     let binding = GuestWindow {
