@@ -64,7 +64,19 @@ mod seats {
     fn denied() -> io::Error {
         io::ErrorKind::PermissionDenied.into()
     }
+    #[cfg(windows)]
+    type Bus = std::sync::Arc<wd_audio::Cable>;
+    #[cfg(target_os = "linux")]
+    type Bus = wd_audio::SeatBus;
     impl Workspaces {
+        pub fn audio(&self, id: WorkspaceId) -> io::Result<Bus> {
+            self.displays
+                .values()
+                .find(|d| d.seat == Some(id))
+                .ok_or_else(denied)?
+                .native
+                .audio()
+        }
         #[cfg(target_os = "linux")]
         pub fn monitor(&self, display: u64) -> io::Result<Monitor> {
             let d = self.displays.get(&display).ok_or_else(denied)?;

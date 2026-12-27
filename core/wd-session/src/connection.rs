@@ -37,7 +37,7 @@ pub enum Message {
     Input(wd_input::Input),
     Overlay(Spectator),
     Stats(Telemetry, wd_protocol::VideoProfile, wd_protocol::Chroma),
-    Audio(Vec<u8>),
+    Audio(Vec<u8>), // reserved legacy tag, rejected on the control path
     RequestIdr,
     NextFrame,
     Ping(u64),
@@ -63,6 +63,7 @@ pub enum Message {
         wd_protocol::Permissions,
     ),
     View {
+        pts_us: u64,
         stats: Telemetry,
         profile: wd_protocol::VideoProfile,
         chroma: wd_protocol::Chroma,
@@ -72,6 +73,7 @@ pub enum Message {
         slot: Option<wd_input::Slot>,
         marks: Vec<Spectator>,
     },
+    Version(u16),
 }
 pub struct Peer<L> {
     pub keys: Keys,
@@ -114,7 +116,15 @@ pub async fn connect<L: Link>(
             .map_err(|_| Unauthorized)?;
         review(verified.public());
         let keys = verified.finish(trust).map_err(|_| Unauthorized)?;
-        Ok(Peer { keys, link })
+        // V2 adds PTS to View and multiplexes audio. Check the authenticated
+        // wire version before either peer spends a one-time invitation.
+        let mut peer = Peer { keys, link };
+        peer.send_part(&Message::Version(wd_protocol::VERSION))
+            .await?;
+        if !matches!(peer.read().await?, Message::Version(wd_protocol::VERSION)) {
+            return Err(Unauthorized);
+        }
+        Ok(peer)
     };
     tokio::time::timeout(Duration::from_secs(10), handshake)
         .await
@@ -237,9 +247,17 @@ impl<C: wd_capture::Capture<Surface = wd_capture::Pixels, Error = io::Error>> Pi
         &mut self,
         network: (u32, u32, u16),
     ) -> io::Result<(wd_codec::AccessUnit, Telemetry)> {
+        self.timed_unit(network)
+            .map(|(unit, stats, _)| (unit, stats))
+    }
+    pub fn timed_unit(
+        &mut self,
+        network: (u32, u32, u16),
+    ) -> io::Result<(wd_codec::AccessUnit, Telemetry, Instant)> {
         use wd_codec::VideoCodec;
         use wd_net::AdaptiveBitrate;
         let f = self.source.next_frame()?;
+        let pts = f.ready;
         let capture_us = micros(f.ready.duration_since(f.start));
         let start = Instant::now();
         let unit = self.codec.encode(f)?;
@@ -258,7 +276,7 @@ impl<C: wd_capture::Capture<Surface = wd_capture::Pixels, Error = io::Error>> Pi
         stats.reason = decision.reason;
         stats.bitrate_kbps = decision.kbps;
         self.codec.reconfigure(self.abr.profile())?;
-        Ok((unit, stats))
+        Ok((unit, stats, pts))
     }
 }
 pub fn present(
@@ -279,7 +297,81 @@ pub fn present(
     stats.render_us = micros(start.elapsed());
     Ok(texture)
 }
+#[derive(Serialize, Deserialize)]
+pub enum Sound {
+    Configure {
+        epoch: u64,
+        profile: wd_protocol::AudioProfile,
+        listen: bool,
+        mic: bool,
+    },
+    State {
+        epoch: u64,
+        listen: bool,
+        mic: bool,
+        reason: String,
+    },
+    Frame(u64, wd_audio::Packet),
+}
+pub struct AudioLink {
+    socket: wd_net::AudioSocket,
+    control: wd_crypto::Cipher,
+    packets: wd_crypto::Datagrams,
+}
+impl AudioLink {
+    pub fn send(&mut self, message: &Sound) -> Result<(), Error> {
+        let bytes = encode(message).map_err(|_| Unauthorized)?;
+        let media = matches!(message, Sound::Frame(..));
+        let mut data = vec![media as u8];
+        data.extend(
+            if media {
+                self.packets.send(&bytes)
+            } else {
+                self.control.send(&bytes)
+            }
+            .map_err(|_| Unauthorized)?,
+        );
+        self.socket.send(data, media).map_err(|_| Unavailable)
+    }
+    pub fn poll(&mut self) -> Result<Option<Sound>, Error> {
+        let Some(data) = self.socket.poll().map_err(|_| Unavailable)? else {
+            return Ok(None);
+        };
+        let (&kind, body) = data.split_first().ok_or(Unauthorized)?;
+        let bytes = match kind {
+            0 => self.control.receive(body),
+            1 => self.packets.receive(body),
+            _ => return Err(Unauthorized),
+        };
+        let bytes = match bytes {
+            Err(wd_crypto::Error::Replay) if kind == 1 => return Ok(None),
+            v => v.map_err(|_| Unauthorized)?,
+        };
+        let msg = decode(&bytes).map_err(|_| Unauthorized)?;
+        if (kind == 1) != matches!(msg, Sound::Frame(..)) {
+            return Err(Unauthorized);
+        }
+        Ok(Some(msg))
+    }
+}
 impl Peer<wd_net::Socket> {
+    pub fn with_audio(mut self) -> Result<(Peer<wd_net::Mux>, AudioLink), Error> {
+        let (control, packets) = self.keys.take_audio().ok_or(Unavailable)?;
+        let (link, socket) = self.link.multiplex();
+        Ok((
+            Peer {
+                keys: self.keys,
+                link,
+            },
+            AudioLink {
+                socket,
+                control,
+                packets,
+            },
+        ))
+    }
+}
+impl Peer<wd_net::Mux> {
     pub fn migrate(&self, local: std::net::SocketAddr) -> io::Result<()> {
         self.link.migrate(local)
     }
@@ -330,6 +422,7 @@ mod tests {
             reason: wd_protocol::AbrReason::PacketLoss,
         };
         let view = Message::View {
+            pts_us: 9876,
             stats,
             profile,
             chroma: wd_protocol::Chroma::Yuv420,
@@ -409,6 +502,7 @@ mod tests {
             target: Target::Window(7),
             permissions: Permissions {
                 clipboard_text: true,
+                microphone: true,
                 keyboard: true,
                 pointer: true,
                 ..Default::default()
@@ -426,6 +520,13 @@ mod tests {
             host.accept(&server.keys, addr.ip(), Credential::Invite(code)),
             Err(AlreadyUsed)
         );
+        assert!(!host.indicators()[0].microphone);
+        assert_eq!(host.set_audio(id, true, false), Err(Unauthorized));
+        host.set_audio(id, false, true).unwrap();
+        assert!(host.indicators()[0].microphone);
+        host.audio_policy(id, false, true, false).unwrap();
+        assert!(!host.indicators()[0].microphone);
+        assert_eq!(host.set_audio(id, false, true), Err(Unauthorized));
         assert!(host.clipboard(id, false, None).is_err());
         assert!(host.observe(id, &Spectator::GrantControl(a.id)).is_err());
         host.control(id, true).unwrap();
@@ -478,6 +579,40 @@ mod tests {
             1
         );
         host.terminate(other);
+        // Two clients may listen to the same seat. Only one can drive its mic.
+        let mut join = |seat| {
+            let code = host
+                .invite(
+                    Scope {
+                        target: Target::Workspace(wd_protocol::WorkspaceId([seat; 16])),
+                        permissions: Permissions {
+                            audio: true,
+                            microphone: true,
+                            ..Default::default()
+                        },
+                    },
+                    Duration::from_secs(60),
+                )
+                .unwrap();
+            host.accept(&server.keys, addr.ip(), Credential::Invite(code))
+                .unwrap()
+        };
+        let first = join(1);
+        let same = join(1);
+        let separate = join(2);
+        host.set_audio(first, true, true).unwrap();
+        host.set_audio(same, true, false).unwrap();
+        assert_eq!(host.set_audio(same, true, true), Err(Unavailable));
+        host.set_audio(separate, true, true).unwrap();
+        host.lost(first, Duration::from_secs(15));
+        assert!(host.audio_state(first).is_err());
+        host.set_audio(same, true, true).unwrap();
+        host.audio_policy(same, true, true, false).unwrap();
+        assert!(!host.audio_state(same).unwrap().listening);
+        assert!(host.audio_state(separate).unwrap().microphone);
+        for sid in [first, same, separate] {
+            host.terminate(sid);
+        }
         let end = host.current(id).unwrap().expires_unix_ms.unwrap();
         host.lost(id, Duration::from_secs(120));
         assert!(host.current(id).is_err());
@@ -488,6 +623,13 @@ mod tests {
         let entries = (0..host.journal().count())
             .map(|i| host.journal().read(i).unwrap().unwrap().record.event)
             .collect::<Vec<_>>();
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| matches!(e, wd_audit::Event::Microphone(true)))
+                .count(),
+            4
+        );
         assert!(entries
             .iter()
             .any(|e| matches!(e, wd_audit::Event::Control(false))));
@@ -567,7 +709,84 @@ mod tests {
                 .unwrap();
             connect(socket, &a, b.id, true, &t, |_| {}).await.unwrap()
         };
-        let (mut host, mut guest) = tokio::join!(server, client);
+        let (host, guest) = tokio::join!(server, client);
+        let (mut host, mut audio) = host.with_audio().unwrap();
+        let (mut guest, mut sound) = guest.with_audio().unwrap();
+        let p = wd_protocol::AudioProfile::default();
+        sound
+            .send(&Sound::Configure {
+                epoch: 1,
+                profile: p.clone(),
+                listen: true,
+                mic: true,
+            })
+            .unwrap();
+        let voice = p.voice();
+        let mut mic = wd_audio::Encoder::new(&voice).unwrap();
+        sound
+            .send(&Sound::Frame(
+                1,
+                wd_audio::Packet {
+                    seq: 0,
+                    pts_us: 5,
+                    opus: mic.encode(&[0.1; 240]).unwrap(),
+                },
+            ))
+            .unwrap();
+        // QUIC datagrams can overtake stream messages.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let (mut control, mut pcm) = (false, false);
+            while !(control && pcm) {
+                match audio.poll().unwrap() {
+                    Some(Sound::Configure {
+                        epoch: 1,
+                        listen: true,
+                        mic: true,
+                        ..
+                    }) => control = true,
+                    Some(Sound::Frame(1, packet)) => {
+                        wd_audio::Decoder::new(&voice)
+                            .unwrap()
+                            .decode(&packet.opus, false, &mut [0.; 240])
+                            .unwrap();
+                        pcm = true;
+                    }
+                    None => tokio::task::yield_now().await,
+                    _ => panic!(),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let mut encoder = wd_audio::Encoder::new(&p).unwrap();
+        audio
+            .send(&Sound::Frame(
+                1,
+                wd_audio::Packet {
+                    seq: 5,
+                    pts_us: 123,
+                    opus: encoder.encode(&[0.1; 480]).unwrap(),
+                },
+            ))
+            .unwrap();
+        let got = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Some(v) = sound.poll().unwrap() {
+                    break v;
+                }
+                tokio::task::yield_now().await
+            }
+        })
+        .await
+        .unwrap();
+        let Sound::Frame(1, packet) = got else {
+            panic!()
+        };
+        assert_eq!(packet.pts_us, 123);
+        wd_audio::Decoder::new(&p)
+            .unwrap()
+            .decode(&packet.opus, false, &mut [0.; 480])
+            .unwrap();
         let profile = VideoProfile {
             width: 128,
             height: 128,

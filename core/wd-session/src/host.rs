@@ -82,8 +82,21 @@ pub struct Indicator {
     pub controlling: bool,
     pub suspended: bool,
     pub microphone: bool,
+    pub listening: bool,
+    pub mic_blocked: bool,
+    pub audio_blocked: bool,
+    pub local_mute: bool,
+}
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct AudioState {
+    pub listening: bool,
+    pub microphone: bool,
+    pub mic_blocked: bool,
+    pub audio_blocked: bool,
+    pub local_mute: bool,
 }
 struct Live {
+    sound: AudioState,
     session: Session,
     fp: Fingerprint,
     invite: Option<[u8; 32]>,
@@ -264,11 +277,69 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
                 fingerprint: l.fp,
                 controlling: l.controlling,
                 suspended: l.resume_until.is_some(),
-                microphone: l.resume_until.is_none()
-                    && l.controlling
-                    && l.session.scope.permissions.microphone,
+                microphone: l.sound.microphone,
+                listening: l.sound.listening,
+                mic_blocked: l.sound.mic_blocked,
+                audio_blocked: l.sound.audio_blocked,
+                local_mute: l.sound.local_mute,
             })
             .collect()
+    }
+    pub fn audio_state(&self, id: SessionId) -> Result<AudioState, Error> {
+        self.current(id)?;
+        Ok(self.links[&id].sound)
+    }
+    pub fn audio_policy(
+        &mut self,
+        id: SessionId,
+        audio_blocked: bool,
+        mic_blocked: bool,
+        local_mute: bool,
+    ) -> Result<(), Error> {
+        let target = &self.current(id)?.scope.target;
+        if local_mute && !matches!(target, Target::Physical(_)) {
+            return Err(Unauthorized);
+        }
+        let state = self.links[&id].sound;
+        self.set_audio(
+            id,
+            state.listening && !audio_blocked,
+            state.microphone && !mic_blocked,
+        )?;
+        let sound = &mut self.links.get_mut(&id).ok_or(Unauthorized)?.sound;
+        sound.mic_blocked = mic_blocked;
+        sound.audio_blocked = audio_blocked;
+        sound.local_mute = local_mute;
+        Ok(())
+    }
+    /// Grants alone never light an indicator. The endpoint must be ready,
+    /// and the activation must be durably journaled before accepting PCM.
+    pub fn set_audio(&mut self, id: SessionId, listen: bool, mic: bool) -> Result<(), Error> {
+        let scope = &self.current(id)?.scope;
+        let old = self.links[&id].sound;
+        if (listen && (!scope.permissions.audio || old.audio_blocked))
+            || (mic && (!scope.permissions.microphone || old.mic_blocked))
+        {
+            return Err(Unauthorized);
+        }
+        if mic
+            && matches!(scope.target, Target::Workspace(_))
+            && self.links.iter().any(|(key, l)| {
+                *key != id && l.sound.microphone && l.session.scope.target == scope.target
+            })
+        {
+            return Err(Unavailable);
+        }
+        if old.microphone != mic {
+            self.audit(id, Event::Microphone(mic))?
+        }
+        if old.listening != listen {
+            self.audit(id, Event::Listening(listen))?
+        }
+        let sound = &mut self.links.get_mut(&id).ok_or(Unauthorized)?.sound;
+        sound.listening = listen;
+        sound.microphone = mic;
+        Ok(())
     }
     pub fn current(&self, id: SessionId) -> Result<&Session, Error> {
         let l = self.links.get(&id).ok_or(Unauthorized)?;
@@ -612,6 +683,7 @@ impl<B: GamepadBackend, J: LocalJournal> SessionManager for Host<B, J> {
             }
         }
         let live = Live {
+            sound: Default::default(),
             session: s,
             fp,
             deadline,
@@ -643,6 +715,7 @@ impl<B: GamepadBackend, J: LocalJournal> SessionManager for Host<B, J> {
     }
     fn lost(&mut self, id: SessionId, grace: Duration) {
         self.neutral(id);
+        let _ = self.set_audio(id, false, false);
         if self.current(id).is_ok() && self.audit(id, Event::Suspended).is_err() {
             return;
         }

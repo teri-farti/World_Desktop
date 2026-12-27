@@ -3,41 +3,54 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use std::{io, net::SocketAddr, process::Command, sync::Arc, time::Duration};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 pub struct Framed<R, W> {
-    rx: R,
-    tx: W,
+    pub(super) rx: R,
+    pub(super) tx: W,
 }
 fn limit(c: &Channel) -> usize {
     match c {
+        Channel::Audio => 1500,
         Channel::Video => 16 * 1024 * 1024,
         _ => wd_protocol::MAX_CONTROL_BYTES + 24,
     }
 }
 impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Link for Framed<R, W> {
     async fn send(&mut self, c: Channel, data: &[u8]) -> io::Result<()> {
-        if data.is_empty() || data.len() > limit(&c) {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        self.tx.write_u8(c as u8).await?;
-        self.tx.write_u32(data.len() as u32).await?;
-        self.tx.write_all(data).await?;
-        self.tx.flush().await
+        write_record(&mut self.tx, c, data).await
     }
     async fn receive(&mut self) -> io::Result<(Channel, Vec<u8>)> {
-        let c = match self.rx.read_u8().await? {
-            0 => Channel::ReliableControl,
-            1 => Channel::Video,
-            2 => Channel::Audio,
-            3 => Channel::Input,
-            _ => return Err(io::ErrorKind::InvalidData.into()),
-        };
-        let n = self.rx.read_u32().await? as usize;
-        if n == 0 || n > limit(&c) {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let mut data = vec![0; n];
-        self.rx.read_exact(&mut data).await?;
-        Ok((c, data))
+        read_record(&mut self.rx).await
     }
+}
+pub(super) async fn write_record(
+    tx: &mut (impl AsyncWrite + Unpin),
+    c: Channel,
+    data: &[u8],
+) -> io::Result<()> {
+    if data.is_empty() || data.len() > limit(&c) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    tx.write_u8(c as u8).await?;
+    tx.write_u32(data.len() as u32).await?;
+    tx.write_all(data).await?;
+    tx.flush().await
+}
+pub(super) async fn read_record(
+    rx: &mut (impl AsyncRead + Unpin),
+) -> io::Result<(Channel, Vec<u8>)> {
+    let c = match rx.read_u8().await? {
+        0 => Channel::ReliableControl,
+        1 => Channel::Video,
+        2 => Channel::Audio,
+        3 => Channel::Input,
+        _ => return Err(io::ErrorKind::InvalidData.into()),
+    };
+    let n = rx.read_u32().await? as usize;
+    if n == 0 || n > limit(&c) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut data = vec![0; n];
+    rx.read_exact(&mut data).await?;
+    Ok((c, data))
 }
 pub type TcpLink = Framed<tokio::net::tcp::OwnedReadHalf, tokio::net::tcp::OwnedWriteHalf>;
 pub fn tcp(socket: tokio::net::TcpStream) -> io::Result<TcpLink> {

@@ -30,7 +30,9 @@ pub enum WakeTarget {
 pub trait WakeOnLan {
     fn wake(&self, target: WakeTarget) -> std::io::Result<()>;
 }
+mod multiplex;
 mod transport;
+pub use multiplex::*;
 use std::io;
 pub use transport::*;
 use wd_protocol::{BlindEnvelope, VideoProfile};

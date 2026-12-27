@@ -11,6 +11,7 @@ import '../controls/controls.dart';
 import 'host_indicator.dart';
 import 'exchange.dart';
 import 'hud.dart';
+import 'audio.dart';
 import 'session.dart';
 
 class Sessions extends StatefulWidget {
@@ -470,7 +471,10 @@ class _StreamState extends State<StreamViewport> {
                 fit: StackFit.expand,
                 children: [
                   LayoutBuilder(builder: canvas),
-                  if (input || edit) Controls(app, live, edit),
+                  if (input ||
+                      edit ||
+                      live.microphone && live.audioProfile['ptt'] == true)
+                    Controls(app, live, edit, pttOnly: !input && !edit),
                   if (input &&
                       app.pen['enabled'] &&
                       live.permissions['keyboard'] == true)
@@ -519,6 +523,30 @@ class _StreamState extends State<StreamViewport> {
                 },
               ),
               badge(live.control ? live.slot ?? 'Управление' : 'Наблюдатель'),
+              IconButton(
+                tooltip: 'Аудио и микшер',
+                icon: Icon(
+                  live.listening && !live.muted
+                      ? Icons.volume_up
+                      : Icons.volume_off,
+                ),
+                onPressed: () => showDialog<void>(
+                  context: c,
+                  builder: (_) => AudioPanel(app, live),
+                ),
+              ),
+              if (live.microphone && live.audioProfile['ptt'] == true)
+                Listener(
+                  onPointerDown: (_) => app.talk(live, true),
+                  onPointerUp: (_) => app.talk(live, false),
+                  onPointerCancel: (_) => app.talk(live, false),
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: badge('PTT', live.transmitting ? mint : coral),
+                  ),
+                )
+              else if (live.transmitting)
+                const Icon(Icons.mic, color: mint),
               if (live.control) Exchange(app, live),
               if (!live.control && live.permissions['request_control'] == true)
                 IconButton(

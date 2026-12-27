@@ -29,7 +29,7 @@ Future<Directory> initialize() async {
   await RustLib.init(
     externalLibrary: ExternalLibrary.open(env['WD_FFI_LIBRARY'] ?? path),
   );
-  if (api.protocolVersion() != 1)
+  if (api.protocolVersion() != 2)
     throw StateError('Несовместимая версия wd-ffi');
   return dir;
 }

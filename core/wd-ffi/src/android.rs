@@ -8,6 +8,16 @@ use std::{
     sync::{LazyLock, Mutex, OnceLock},
 };
 use wd_protocol::{SessionId, Telemetry};
+#[no_mangle]
+pub extern "system" fn Java_world_desktop_SessionService_audioRoute(
+    _: JNIEnv,
+    _: JObject,
+    focus: u8,
+    delay: i32,
+    reopen: u8,
+) {
+    wd_audio::focus(focus != 0, delay.max(0) as u32, reopen != 0);
+}
 static VM: OnceLock<JavaVM> = OnceLock::new();
 struct Surface {
     decoder: GlobalRef,

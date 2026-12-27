@@ -76,6 +76,31 @@ mod tests {
         (x.verify(&q).unwrap(), y.verify(&p).unwrap())
     }
     #[test]
+    fn audio_permits_reordering_but_rejects_replays_and_corruption() {
+        let a = Identity::generate();
+        let b = Identity::generate();
+        let mut trust = Trust(Memory::default());
+        for d in [&a, &b] {
+            trust.approve(d.id, None, d.public()).unwrap();
+        }
+        let (x, y) = pair(&a, &b);
+        let (_, mut tx) = x.finish(&trust).unwrap().take_audio().unwrap();
+        let (_, mut rx) = y.finish(&trust).unwrap().take_audio().unwrap();
+        let first = tx.send(b"one").unwrap();
+        let second = tx.send(b"two").unwrap();
+        let mut invalid = second.clone();
+        invalid[8] ^= 1;
+        assert!(rx.receive(&invalid).is_err());
+        assert_eq!(rx.receive(&second).unwrap(), b"two");
+        assert_eq!(rx.receive(&first).unwrap(), b"one");
+        assert!(matches!(rx.receive(&first), Err(Error::Replay)));
+        let old = tx.send(b"late").unwrap();
+        for _ in 0..64 {
+            rx.receive(&tx.send(b"pcm").unwrap()).unwrap();
+        }
+        assert!(matches!(rx.receive(&old), Err(Error::Replay)));
+    }
+    #[test]
     fn tofu_blocks_unknown_changed_and_stale_approval() {
         let mut t = Trust(Memory::default());
         let a = t.identity().unwrap();

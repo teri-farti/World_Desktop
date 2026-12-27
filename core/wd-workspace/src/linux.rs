@@ -19,6 +19,7 @@ pub struct Native {
     child: Option<Child>,
     feed: Option<SeatFeed>,
     writer: Option<SyncSender<String>>,
+    audio: Option<wd_audio::SeatBus>,
 }
 fn checked(cmd: &mut Command) -> io::Result<()> {
     if cmd.status()?.success() {
@@ -43,6 +44,7 @@ impl Native {
             child: None,
             feed: None,
             writer: None,
+            audio: None,
         })
     }
     fn output(&self) -> io::Result<std::sync::Arc<super::sway::Output>> {
@@ -175,6 +177,12 @@ impl Native {
         .stderr(Stdio::null());
         Ok(cmd)
     }
+    pub(super) fn audio(&self) -> io::Result<wd_audio::SeatBus> {
+        self.audio
+            .clone()
+            .filter(|_| self.feed.as_ref().is_some_and(SeatFeed::live))
+            .ok_or(io::ErrorKind::NotConnected.into())
+    }
     pub(super) fn uid(&self) -> Option<u32> {
         self.uid
     }
@@ -197,8 +205,17 @@ impl Native {
         let out = child.stdout.take().expect("piped stdout");
         self.child = Some(child);
         let init = (|| {
-            let feed = SeatFeed::from_reader(out, &self.p)?;
             let (tx, rx) = sync_channel::<String>(256);
+            let audio = wd_audio::SeatBus::new(tx.clone());
+            self.audio = Some(audio.clone());
+            let feed = SeatFeed::from_reader(
+                SeatReader {
+                    out,
+                    audio,
+                    left: 0,
+                },
+                &self.p,
+            )?;
             std::thread::Builder::new()
                 .name("seat-input".into())
                 .spawn(move || {
@@ -224,6 +241,7 @@ impl Native {
             .map_err(|_| io::ErrorKind::BrokenPipe)?
             .take();
         self.writer = None;
+        self.audio = None;
         self.feed = None;
         if let Some(child) = self.child.as_mut() {
             if child.try_wait()?.is_none() {
@@ -246,6 +264,37 @@ impl Native {
 impl Drop for Native {
     fn drop(&mut self) {
         let _ = self.stop();
+    }
+}
+/// Bounded broker records. Only video bytes reach SeatFeed.
+struct SeatReader<R> {
+    out: R,
+    audio: wd_audio::SeatBus,
+    left: usize,
+}
+impl<R: std::io::Read> std::io::Read for SeatReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while self.left == 0 {
+            let mut header = [0; 3];
+            self.out.read_exact(&mut header)?;
+            let n = u16::from_be_bytes([header[1], header[2]]) as usize;
+            match (header[0], n) {
+                (b'V', 1..=65535) => self.left = n,
+                (b'A', 1920) => {
+                    let mut raw = [0; 1920];
+                    self.out.read_exact(&mut raw)?;
+                    let samples = raw.as_chunks::<2>().0;
+                    let pcm: [f32; 960] =
+                        std::array::from_fn(|i| i16::from_le_bytes(samples[i]) as f32 / 32768.);
+                    self.audio.capture(&pcm);
+                }
+                _ => return Err(io::ErrorKind::InvalidData.into()),
+            }
+        }
+        let n = self.left.min(buf.len());
+        let read = self.out.read(&mut buf[..n])?;
+        self.left -= read;
+        Ok(read)
     }
 }
 pub struct GuestSink {

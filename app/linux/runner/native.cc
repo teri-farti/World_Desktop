@@ -344,13 +344,26 @@ void indicators(FlValue* rows) {
     auto box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_container_set_border_width(GTK_CONTAINER(box), 6);
     gtk_container_add(GTK_CONTAINER(win), box);
-    std::string label = flag(row, "paused") ? "Пауза  "
-                        : flag(row, "mic")  ? "MIC ON  "
-                                            : "MIC OFF  ";
+    std::string label = flag(row, "paused") ? "Пауза  " : "";
     auto name = gtk_label_new((label + text(row, "title")).c_str());
     gtk_label_set_max_width_chars(GTK_LABEL(name), 38);
     gtk_label_set_ellipsize(GTK_LABEL(name), PANGO_ELLIPSIZE_END);
     gtk_container_add(GTK_CONTAINER(box), name);
+    for (bool mic : {true, false}) {
+      bool blocked = flag(row, mic ? "micBlocked" : "audioBlocked");
+      bool active = flag(row, mic ? "mic" : "listening");
+      auto btn = gtk_button_new_with_label(
+          mic ? (blocked ? "MIC ×" : active ? "MIC ON" : "MIC OFF")
+              : (blocked ? "Звук ×" : active ? "Звук ВКЛ" : "Звук —"));
+      gtk_widget_set_tooltip_text(btn, blocked ? "Разрешить" : "Заглушить");
+      gtk_widget_set_sensitive(btn, !flag(row, "paused"));
+      g_object_set_data_full(G_OBJECT(btn), "session", g_strdup(text(row, "id")), g_free);
+      g_signal_connect(btn, "clicked", G_CALLBACK(+[](GtkButton* b, gpointer is_mic) {
+        auto id = static_cast<char*>(g_object_get_data(G_OBJECT(b), "session"));
+        send(is_mic ? "muteMic" : "muteAudio", fl_value_new_string(id));
+      }), GINT_TO_POINTER(mic));
+      gtk_container_add(GTK_CONTAINER(box), btn);
+    }
     for (bool kill : {false, true}) {
       auto btn = gtk_button_new_with_label(kill                   ? "Отключить"
                                            : flag(row, "control") ? "Отозвать"

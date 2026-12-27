@@ -48,9 +48,19 @@ fn monitors() -> io::Result<Vec<usize>> {
 }
 #[derive(Default)]
 pub struct WindowTransfer {
-    saved: Option<(usize, u32, RECT)>,
+    saved: Option<(usize, u32, RECT, u64)>,
 }
 impl WindowTransfer {
+    pub fn pid(&self) -> io::Result<u32> {
+        let (hwnd, pid, _, display) = self.saved.ok_or_else(denied)?;
+        if unsafe { MonitorFromWindow(hwnd as _, MONITOR_DEFAULTTONULL) as u64 } != display {
+            return Err(denied());
+        }
+        if wd_audio::window_pid(hwnd as u64)? != pid {
+            return Err(denied());
+        }
+        Ok(pid)
+    }
     pub fn send(&mut self, from: u64, to: u64) -> io::Result<u64> {
         if self.saved.is_some() || from == to {
             return Err(denied());
@@ -86,12 +96,12 @@ impl WindowTransfer {
                 (r.bottom - r.top).min(work.bottom - work.top),
                 SWP_NOZORDER | SWP_NOACTIVATE,
             ))?;
-            self.saved = Some((h as usize, pid, r));
+            self.saved = Some((h as usize, pid, r, to));
             Ok(h as u64)
         }
     }
     pub fn restore(&mut self) -> io::Result<u64> {
-        let (h, pid, r) = self.saved.ok_or_else(denied)?;
+        let (h, pid, r, _) = self.saved.ok_or_else(denied)?;
         let mut current = 0;
         unsafe {
             if GetWindowThreadProcessId(h as _, &mut current) == 0 || current != pid {
@@ -179,8 +189,16 @@ impl Native {
         if !matches!(sandbox, GuestSandbox::WindowsAppContainer) {
             return Err(denied());
         }
-        self.container = Some(Arc::new(Container::new(&self.name)?));
+        let mut c = Container::new(&self.name)?;
+        c.cable = Some(Arc::new(wd_audio::Cable::reserve()?));
+        self.container = Some(Arc::new(c));
         Ok(())
+    }
+    pub(super) fn audio(&self) -> io::Result<Arc<wd_audio::Cable>> {
+        self.container
+            .as_ref()
+            .and_then(|c| c.cable.clone())
+            .ok_or_else(denied)
     }
     pub(super) fn window(&self, seat: WorkspaceId) -> io::Result<GuestWindow> {
         let container = self.container.as_ref().ok_or_else(denied)?;
@@ -225,6 +243,8 @@ struct Container {
     sid: usize,
     desktop: usize,
     job: usize,
+    bindings: std::sync::Mutex<Vec<wd_audio::Binding>>,
+    cable: Option<Arc<wd_audio::Cable>>,
 }
 impl Container {
     fn new(label: &str) -> io::Result<Self> {
@@ -247,6 +267,8 @@ impl Container {
                 sid: sid as usize,
                 desktop: 0,
                 job: 0,
+                bindings: Default::default(),
+                cable: None,
             };
             let name = c.name.clone();
             let sid = sid_text(sid)?;
@@ -364,6 +386,15 @@ impl Container {
             DeleteProcThreadAttributeList(list);
             result?;
             let assigned = check(AssignProcessToJobObject(self.job as _, process.hProcess))
+                .and_then(|_| {
+                    if let Some(cable) = &self.cable {
+                        self.bindings
+                            .lock()
+                            .map_err(|_| denied())?
+                            .push(cable.bind(process.dwProcessId)?);
+                    }
+                    Ok(())
+                })
                 .and_then(|_| check((ResumeThread(process.hThread) != u32::MAX) as i32));
             if assigned.is_err() {
                 TerminateProcess(process.hProcess, 1);
@@ -376,6 +407,9 @@ impl Container {
 }
 impl Drop for Container {
     fn drop(&mut self) {
+        if let Ok(bindings) = self.bindings.get_mut() {
+            bindings.clear()
+        }
         unsafe {
             if self.job != 0 {
                 // A kill-on-close job may still own files when profile deletion
@@ -719,8 +753,12 @@ fn private_desktop_renders_only_its_test_window() {
         if hwnd.is_null() {
             return Err(io::Error::last_os_error());
         }
+        let mut audio = wd_audio::WindowWatch::open(hwnd as u64)?;
+        assert_eq!(audio.pid, std::process::id());
+        assert!(audio.live());
         let frame = render_client(hwnd);
         check(DestroyWindow(hwnd))?;
+        assert!(!audio.live());
         assert!(render_client(hwnd).is_err());
         frame
     })

@@ -1,27 +1,27 @@
-use wd_protocol::{AudioProfile, SessionId, WorkspaceId};
-pub enum Backend {
-    WasapiLoopback,
-    WasapiRouting,
-    PipeWireVirtualSink,
-    AAudio,
-    Oboe,
-}
-pub enum Source {
-    System,
-    Application(u32),
-    Seat(WorkspaceId),
-    Microphone,
-}
+//! Real-time edges only move PCM through bounded SPSC rings.
+mod codec;
+mod device;
+pub use device::*;
+#[cfg(windows)]
+mod windows;
+#[cfg(target_os = "linux")]
+pub use platform::{SeatBus, VirtualMic, WindowWatch};
+#[cfg(windows)]
+pub use windows::*;
+mod mixer;
+pub use mixer::*;
+pub type Reference = rtrb::Consumer<f32>;
+#[cfg(any(windows, target_os = "android"))]
+#[path = "native.rs"]
+mod platform;
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod platform;
+mod playout;
+mod voice;
+pub use codec::*;
+pub use playout::*;
+pub use voice::Voice;
 pub trait AudioMixer {
-    type Error;
-    fn route(
-        &mut self,
-        id: SessionId,
-        source: Source,
-        backend: Backend,
-        profile: AudioProfile,
-    ) -> Result<(), Self::Error>;
-    fn push_to_talk(&mut self, id: SessionId, pressed: bool);
-    fn mix_opus(&mut self, id: SessionId) -> Result<Vec<u8>, Self::Error>;
-    fn disconnect(&mut self, id: SessionId);
+    fn mix(&mut self, output: &mut [f32]);
 }

@@ -14,6 +14,8 @@ use wd_net::{Listener, NetworkStats, Socket};
 use wd_protocol::*;
 use wd_session::{Credential, Host, Message, Peer, SessionManager};
 use zeroize::Zeroizing;
+#[path = "sound.rs"]
+pub mod sound;
 pub type ResultOf<T> = Result<T, String>;
 pub fn error(e: impl std::fmt::Debug) -> String {
     format!("{e:?}")
@@ -114,6 +116,7 @@ enum Request {
 }
 struct Client {
     remote: DeviceId,
+    audio: sound::Controls,
     _cancel: tokio::sync::oneshot::Sender<()>,
     tx: mpsc::Sender<Request>,
     frames: Arc<Mutex<Option<PendingFrame>>>,
@@ -194,7 +197,8 @@ fn review(peer: DeviceId, key: [u8; 32]) {
     )
 }
 fn runtime() -> ResultOf<tokio::runtime::Runtime> {
-    tokio::runtime::Builder::new_current_thread()
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()
         .map_err(error)
@@ -340,7 +344,8 @@ pub fn listen(
             changed();
             let mut network = NetworkStats::default();
             let grace = config.grace;
-            let result = serve(id, &mut peer, config, || {
+            let (mut peer, link) = peer.with_audio().map_err(error)?;
+            let result = serve(id, &mut peer, link, config, || {
                 connection.as_ref().map(|c| network.sample(c))
             })
             .await;
@@ -427,7 +432,8 @@ fn capture(
 }
 async fn serve(
     id: SessionId,
-    peer: &mut Peer<Socket>,
+    peer: &mut Peer<wd_net::Mux>,
+    audio: wd_session::AudioLink,
     config: StreamConfig,
     mut network: impl FnMut() -> Option<(u32, u32, u16)>,
 ) -> ResultOf<()> {
@@ -555,6 +561,8 @@ async fn serve(
     .map_err(error)?;
     #[cfg(any(windows, target_os = "linux"))]
     let mut pipeline: Option<wd_session::Pipeline<wd_capture::Desktop>> = None;
+    let origin = Instant::now();
+    let _audio = sound::serve(id, audio, target.clone(), origin)?;
     #[cfg(any(windows, target_os = "linux"))]
     let mut next_frame = Instant::now();
     #[cfg(target_os = "android")]
@@ -683,7 +691,7 @@ async fn serve(
                     Instant::now() + Duration::from_secs_f64(1.0 / p.abr.profile().fps as f64);
                 let profile = p.abr.profile();
                 let net = network();
-                let (frame, stats) = p.next_unit(net.unwrap_or_default()).map_err(error)?;
+                let (frame, stats, pts) = p.timed_unit(net.unwrap_or_default()).map_err(error)?;
                 let (controlling, slot) = host(|h| {
                     h.current(id).map_err(error)?;
                     h.indicators()
@@ -693,6 +701,7 @@ async fn serve(
                         .ok_or_else(|| "Disconnected".into())
                 })?;
                 peer.send(&Message::View {
+                    pts_us: pts.saturating_duration_since(origin).as_micros() as u64,
                     stats,
                     profile,
                     chroma: config.chroma,
@@ -769,6 +778,9 @@ pub fn dial(
                 return Err("Access denied".into());
             };
             profile.validate().map_err(error)?;
+            let (mut peer, link) = peer.with_audio().map_err(error)?;
+            let audio = sound::Controls::new(permissions.clone());
+            let _audio = sound::client(id, link, audio.clone())?;
             let (sender, mut queue) = mpsc::channel(128);
             let frames = FrameSlot::default();
             let (cancel, stop) = tokio::sync::oneshot::channel();
@@ -785,6 +797,7 @@ pub fn dial(
                     id,
                     Client {
                         remote: expected,
+                        audio: audio.clone(),
                         _cancel: cancel,
                         tx: sender,
                         frames: frames.clone(),
@@ -805,7 +818,7 @@ pub fn dial(
                     let _=tokio::time::timeout(Duration::from_millis(250),peer.send(&Message::Disconnect)).await;
                     Ok(())
                 }
-                result=client_loop(&mut peer,&mut queue,id,addr,&frames)=>result
+                result=client_loop(&mut peer,&mut queue,id,addr,&frames,&audio)=>result
             };
 
             remove_client(id, &frames)?;
@@ -890,10 +903,18 @@ mod seats {
         }
         Ok(())
     }
+    static MOVE: LazyLock<Mutex<(u64, wd_workspace::WindowTransfer)>> =
+        LazyLock::new(Default::default);
+    pub(super) fn transferred(display: u64) -> ResultOf<u32> {
+        let guard = MOVE.lock().map_err(error)?;
+        if guard.0 != display {
+            return Err("No transferred window".into());
+        }
+        guard.1.pid().map_err(error)
+    }
     pub fn transfer(from: u64, to: u64, restore: bool) -> ResultOf<()> {
-        static MOVE: LazyLock<Mutex<wd_workspace::WindowTransfer>> =
-            LazyLock::new(Default::default);
-        let mut win = MOVE.lock().map_err(error)?;
+        let mut guard = MOVE.lock().map_err(error)?;
+        let win = &mut guard.1;
         let hwnd = if restore {
             win.restore()
         } else {
@@ -901,6 +922,8 @@ mod seats {
             win.send(from, display)
         }
         .map_err(error)?;
+        guard.0 = if restore { 0 } else { to };
+        sound::moved();
         emit(json!({"window":hwnd,"restored":restore}));
         Ok(())
     }
@@ -1071,11 +1094,12 @@ impl Display<'_> {
     }
 }
 async fn client_loop(
-    peer: &mut Peer<Socket>,
+    peer: &mut Peer<wd_net::Mux>,
     queue: &mut mpsc::Receiver<Request>,
     id: SessionId,
     addr: std::net::SocketAddr,
     slot: &FrameSlot,
+    audio: &sound::Controls,
 ) -> ResultOf<()> {
     let session = hex::encode(id.0);
     let mut display = Display {
@@ -1129,6 +1153,7 @@ async fn client_loop(
             Message::Disconnect => return Ok(()),
             Message::NextFrame | Message::RequestIdr => {
                 let Message::View {
+                    pts_us,
                     mut stats,
                     profile,
                     chroma,
@@ -1156,6 +1181,7 @@ async fn client_loop(
                     stats.jitter_us = jitter
                 }
                 let texture = display.output_frame(chroma, id, frame, &profile, &mut stats)?;
+                audio.video(pts_us);
                 emit(
                     json!({"session":session,"texture":texture,"software":display.software,"encoder":encoder,"loss":loss_per_mille,"control":controlling,"slot":pad,"marks":marks,"profile":profile,"chroma":chroma,"telemetry":stats,"ms":stats.milliseconds(),"latency":latency(&stats)}),
                 );
@@ -1312,6 +1338,7 @@ mod tests {
             id,
             Client {
                 remote: DeviceId([5; 32]),
+                audio: sound::Controls::new(Default::default()),
                 _cancel: tokio::sync::oneshot::channel().0,
                 tx,
                 frames: frames.clone(),

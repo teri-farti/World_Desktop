@@ -8,6 +8,11 @@ const guidance = {
   'VirtualDisplay': 'Проверьте установку подписанного IddCx на Windows или запуск Sway на Linux.',
   'TabletDisplay': 'Создайте монитор, выберите транспорт и разрешите стилус для своего устройства.',
   'GuestSeat': 'Проверьте AppContainer или отдельный UID и worlddesktop.slice.',
+  'ProcessLoopback': 'На Windows требуется WASAPI Application Loopback. На Linux проверьте pw-dump, Python Xlib и XRes.',
+  'AudioCodec': 'Проверка Opus на синтетическом сигнале. Проверьте сборку wd-ffi и libopus.',
+  'PipeWire': 'Проверьте соединение с PipeWire и утилиты pw-cat и pw-dump.',
+  'VirtualAudio': 'На Windows проверьте свободную пару кабелей в WD_AUDIO_DEVICES. На Linux требуется pipewire-pulse или PulseAudio с модулями null-sink и remap-source.',
+  'Microphone': 'Проверьте устройство записи по умолчанию и разрешение приложения на использование микрофона.',
   'AudioDevices':
       'Проверьте устройство вывода WASAPI или доступность PipeWire.',
   'Uinput': 'Проверьте права пользователя на /dev/uinput и правила udev.',

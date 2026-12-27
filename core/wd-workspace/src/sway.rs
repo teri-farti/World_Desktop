@@ -271,6 +271,14 @@ fn display(tree: &Value, id: u64) -> io::Result<&Value> {
         .ok_or_else(denied)
 }
 impl WindowTransfer {
+    pub fn pid(&self) -> io::Result<u32> {
+        let s = self.0.as_ref().ok_or_else(denied)?;
+        let tree = ipc(4, "")?;
+        if find(display(&tree, s.to)?, Some(s.window)).is_none_or(|v| v["pid"] != s.pid) {
+            return Err(denied());
+        }
+        s.pid.try_into().map_err(|_| denied())
+    }
     pub fn send(&mut self, from: u64, to: u64) -> io::Result<u64> {
         if self.0.is_some() || from == to {
             return Err(denied());

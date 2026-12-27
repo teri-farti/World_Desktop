@@ -13,7 +13,14 @@ void main() {
     expect(ffi.providesSymbol('wd_texture_submit'), isTrue);
     await RustLib.init(externalLibrary: ExternalLibrary.open(library));
     addTearDown(RustLib.dispose);
-    expect(api.protocolVersion(), 1);
+    expect(api.protocolVersion(), 2);
+    await expectLater(
+      api.audioConfig(
+        sessionId: '00' * 16,
+        profile: '{"listen":true,"profile":{}}',
+      ),
+      throwsA('Session has ended'),
+    );
     await expectLater(
       api.disconnect(sessionId: 'invalid'),
       throwsA(isA<String>()),

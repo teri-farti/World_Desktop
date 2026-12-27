@@ -1,7 +1,7 @@
-//! V1 endpoint schema. Signaling sees only BlindEnvelope.
+//! V2 endpoint schema. Signaling sees only BlindEnvelope.
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 pub const MAX_CONTROL_BYTES: usize = 65536;
 pub fn wire_config() -> impl bincode::config::Config {
     bincode::config::standard().with_limit::<MAX_CONTROL_BYTES>()
@@ -120,13 +120,50 @@ pub struct VideoProfile {
     pub adaptive: bool,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct AudioProfile {
+    pub frame_us: u16,
     pub opus_kbps: u16,
     pub sample_rate_hz: u32,
     pub channels: u8,
     pub aec: bool,
     pub rnnoise: bool,
     pub ptt: bool,
+}
+impl Default for AudioProfile {
+    fn default() -> Self {
+        Self {
+            frame_us: 5000,
+            opus_kbps: 128,
+            sample_rate_hz: 48000,
+            channels: 2,
+            aec: true,
+            rnnoise: true,
+            ptt: true,
+        }
+    }
+}
+impl AudioProfile {
+    pub fn validate(&self) -> std::io::Result<()> {
+        if self.sample_rate_hz != 48000
+            || !matches!(self.frame_us, 2500 | 5000 | 10000)
+            || !matches!(self.channels, 1 | 2 | 6 | 8)
+            || !(16..=512).contains(&self.opus_kbps)
+        {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        Ok(())
+    }
+    pub fn samples(&self) -> usize {
+        self.frame_us as usize * 48 / 1000
+    }
+    pub fn voice(&self) -> Self {
+        Self {
+            channels: 1,
+            opus_kbps: 24,
+            ..self.clone()
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum GyroTarget {

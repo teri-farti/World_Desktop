@@ -60,6 +60,29 @@ class Live extends ChangeNotifier {
   final String id, peer;
   final Json target;
   Json profile;
+  final audioProfile = <String, dynamic>{
+    'frame_us': 5000,
+    'sample_rate_hz': 48000,
+    'channels': 2,
+    'opus_kbps': 128,
+    'aec': true,
+    'rnnoise': true,
+    'ptt': true,
+  };
+  Json? audioMetrics;
+  bool listen = false, microphone = false, muted = false, pressed = false;
+  bool listening = false, transmitting = false;
+  double volume = 1;
+  Json audioSettings(bool active, bool mixer) => {
+    'listen': listen && (active || mixer),
+    'microphone': microphone,
+    'pressed': pressed,
+    'muted': muted,
+    'volume': volume,
+    'active': active,
+    'mixer': mixer,
+    'profile': audioProfile,
+  };
   final void Function(Object) onError;
   final trail = Trail();
   final hud = ValueNotifier<Json>({});
@@ -130,6 +153,7 @@ class Live extends ChangeNotifier {
       final sample = _confirmed ?? event;
       hud.value = {
         ...sample,
+        if (listening && audioMetrics != null) 'audio_metrics': audioMetrics,
         'confirmed': _confirmed != null,
         'history': List<double>.of(history),
         'decoder': sample['texture'] == null

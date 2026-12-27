@@ -9,6 +9,7 @@ class TelemetryHud extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (data.isEmpty) return const SizedBox.shrink();
+    final Json? audio = data['audio_metrics'];
     final Json t = data['telemetry'];
     final List<double> samples = data['history'];
     final fps = samples.isEmpty
@@ -64,6 +65,19 @@ class TelemetryHud extends StatelessWidget {
               '${fps.round()} FPS    ${total.toStringAsFixed(1)} мс ≈    ${(t['bitrate_kbps'] / 1000).toStringAsFixed(1)} Мбит/с',
               style: const TextStyle(fontWeight: FontWeight.w700),
             ),
+            if (audio != null) ...[
+              Text(
+                'Opus ${audio['opus_kbps'].toStringAsFixed(0)} кбит/с  •  Буфер ${(audio['buffer_us'] / 1000).toStringAsFixed(1)} мс',
+              ),
+              if (expanded) ...[
+                Text(
+                  'Джиттер звука ${(audio['jitter_us'] / 1000).toStringAsFixed(1)} мс  •  Потери ${audio['lost']}/${audio['played']}',
+                ),
+                Text(
+                  'A/V ${(audio['av_us'] / 1000).round()} мс  •  Коррекция ${audio['drift_ppm']} ppm',
+                ),
+              ],
+            ],
             if (expanded) ...[
               const SizedBox(height: 8),
               ClipRRect(

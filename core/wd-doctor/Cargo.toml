@@ -14,3 +14,4 @@ android = []
 [dependencies]
 rand.workspace=true
 wd-codec.workspace=true
+wd-audio.workspace=true

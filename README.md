@@ -15,7 +15,7 @@ Cross-platform, ultra-low-latency remote desktop, game/application streaming, **
 
 ---
 
-**Development build.** Rust implements authenticated peer connections, encrypted signaling, local audit, media and input adapters. The [Flutter application](app/README.md) connects to wd-ffi and includes Android, Windows and Linux runners. The feature list below describes the product roadmap. Read the [runtime guide and current limits](docs/RUNTIME.md) before testing with other people. Audio streaming and hardware performance validation remain open.
+**Development build.** Rust implements authenticated peer connections, encrypted signaling, local audit, media and input adapters. The [Flutter application](app/README.md) connects to wd-ffi and includes Android, Windows and Linux runners. The feature list below describes the product roadmap. Read the [runtime guide and current limits](docs/RUNTIME.md) before testing with other people. [Audio setup](docs/AUDIO.md) covers device requirements, permissions and the v2 protocol. End-to-end latency and device compatibility need hardware validation.
 
 [Architecture](docs/ARCHITECTURE.md) · [Security model](docs/SECURITY_MODEL.md) · [Permissions](docs/PERMISSIONS_MATRIX.md)
 
@@ -48,7 +48,7 @@ Cross-platform, ultra-low-latency remote desktop, game/application streaming, **
 ### Ultra-Low-Latency Streaming, Audio & Diagnostics
 * **Hardware-accelerated pipeline & ABR:** Zero-copy capture/encode/decode (DXGI/WGC, PipeWire/DMA-BUF, NVENC, AMF, QSV, VA-API, Android MediaCodec) with full resolution, FPS (30–240 Hz), bitrate, and codec (H.264/HEVC/AV1) control plus real-time Adaptive Bitrate.
 * **Live Stage-by-Stage Telemetry HUD:** Real-time overlay breaking down latency at every step — **Capture → Encode → Network (RTT + Jitter) → Decode → Render** — alongside the exact **ABR trigger reason** (packet loss, RTT spike, or encoder overload).
-* **Isolated Low-Latency Audio:** Sub-10ms Opus audio with WASAPI per-app loopback / Virtual Audio routing (Windows), per-workspace PipeWire virtual sinks (Linux), AAudio/Oboe (Android), mic passthrough with AEC/RNNoise/PTT, and multi-session mixing.
+* **Isolated Low-Latency Audio:** 2.5/5/10 ms Opus frames with WASAPI per-app loopback / Virtual Audio routing (Windows), per-workspace PipeWire virtual sinks (Linux), AAudio (Android), mic passthrough with AEC/RNNoise/PTT, and multi-session mixing.
 * **Background-Safe & Game-Safe Stability:** Android Foreground Service with QUIC connection migration keeps sessions alive when switching apps; host watchdog resets stuck inputs and keeps games/workspaces alive during a configurable grace period on disconnect.
 * **Wake-on-LAN (Local & Relayed):** Wake sleeping PCs over local LAN or remotely via another online device on your network.
 * **Environment Pre-Flight Check (`wd-doctor`):** CLI command and in-app screen that checks NVENC/AMF/QSV/VA-API, virtual display drivers, audio devices, gamepad backend, `/dev/uinput`, and NAT type before starting the host.
@@ -92,11 +92,11 @@ world-desktop/
 │   ├── wd-capture/        # DXGI/WGC (Windows), PipeWire/DMA-BUF/X11 (Linux), MediaCodec
 │   ├── wd-codec/          # NVENC, AMF, QSV, VA-API, software fallback
 │   ├── wd-input/          # Abstract GamepadBackend, Couch Co-op swap, gyro, stylus, Input Guard
-│   ├── wd-audio/          # Opus, WASAPI per-app loopback, PipeWire virtual sinks, AAudio/Oboe
+│   ├── wd-audio/          # Opus, WASAPI per-app loopback, PipeWire virtual sinks, AAudio
 │   ├── wd-session/        # Multi-PC & Multi-Workspace manager, clipboard guard, watchdog
 │   ├── wd-doctor/         # Pre-flight hardware, driver & NAT diagnostics (CLI + library)
 │   └── wd-ffi/            # flutter_rust_bridge bindings
-├── drivers/               # Windows VDD (IddCx), virtual audio & Linux seat/sandbox/udev configs
+├── drivers/               # Windows VDD (IddCx) & Linux seat/sandbox/udev configs
 ├── server/                # Zero-Knowledge signaling, STUN/TURN & WoL relay
 ├── app/                   # Flutter client, host capture indicator, overlay & control builder
 └── scripts/               # Cross-platform build, USB tablet helper & packaging scripts

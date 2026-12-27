@@ -41,10 +41,63 @@ def start(stack, command, ready_path=None):
     return child
 
 
-def forward_input(channel):
+# A separate PipeWire graph in the guest UID's private runtime directory.
+# The owner daemon and its sockets remain inaccessible. No hardware nodes.
+def audio_graph(stack):
+    env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + runtime + "/bus"
+    start(stack, ["/usr/bin/dbus-daemon", "--session", "--nofork",
+                  "--address=" + env["DBUS_SESSION_BUS_ADDRESS"]], "bus")
+    start(stack, ["/usr/bin/pipewire"], "pipewire-0")
+    start(stack, ["/usr/bin/wireplumber"])
+    start(stack, ["/usr/bin/pipewire-pulse"], "pulse/native")
+    def pactl(*args):
+        subprocess.run(["/usr/bin/pactl", *args], env=env, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, check=True, timeout=3)
+    layout = "front-left,front-right,front-center,lfe,rear-left,rear-right,side-left,side-right"
+    pactl("load-module", "module-null-sink", "sink_name=wd_game", "rate=48000",
+          "channels=8", "channel_map=" + layout)
+    pactl("load-module", "module-null-sink", "sink_name=wd_voice", "rate=48000",
+          "channels=1", "channel_map=mono")
+    pactl("load-module", "module-remap-source", "source_name=wd_mic",
+          "master=wd_voice.monitor")
+    pactl("set-default-sink", "wd_game")
+    pactl("set-default-source", "wd_mic")
+    env.update(PULSE_SINK="wd_game", PULSE_SOURCE="wd_mic")
+    args = ["/usr/bin/pacat", "--raw", "--rate=48000", "--format=s16le",
+            "--latency-msec=5"]
+    capture = subprocess.Popen([*args, "--record", "--channels=8", "--channel-map=" + layout,
+                                "--device=wd_game.monitor"],
+                               env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    stack.callback(stop, capture)
+    mic = subprocess.Popen([*args, "--playback", "--channels=1", "--device=wd_voice"],
+                           env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, bufsize=0)
+    stack.callback(stop, mic)
+    return capture.stdout, mic.stdin
+
+
+output_lock = threading.Lock()
+
+
+def record(kind, data):
+    with output_lock:
+        view = memoryview(kind + len(data).to_bytes(2, "big") + data)
+        while view:
+            view = view[os.write(1, view):]
+
+
+def forward_audio(source):
+    while len(block := source.read(1920)) == 1920:
+        record(b"A", block)
+
+
+def forward_input(channel, mic):
+
     try:
-        while chunk := os.read(0, 4096):
-            channel.sendall(chunk)
+        for line in sys.stdin.buffer:
+            if line.startswith(b"A ") and len(line) == 483:
+                mic.write(bytes.fromhex(line[2:].decode("ascii")))
+            else:
+                channel.sendall(line)
     finally:
         try:
             channel.shutdown(socket.SHUT_WR)
@@ -53,6 +106,7 @@ def forward_input(channel):
 
 
 with socket.socket(socket.AF_UNIX) as server, ExitStack() as stack:
+    capture, mic = audio_graph(stack)
     server.bind("desktop.sock")
     server.listen(1)
     server.settimeout(8)
@@ -75,8 +129,7 @@ with socket.socket(socket.AF_UNIX) as server, ExitStack() as stack:
         raise ValueError("unknown backend")
     channel, _ = server.accept()
     with channel:
-        threading.Thread(target=forward_input, args=(channel,), daemon=True).start()
-        while block := channel.recv(262144):
-            view = memoryview(block)
-            while view:
-                view = view[os.write(1, view):]
+        threading.Thread(target=forward_input, args=(channel, mic), daemon=True).start()
+        threading.Thread(target=forward_audio, args=(capture,), daemon=True).start()
+        while block := channel.recv(32768):
+            record(b"V", block)

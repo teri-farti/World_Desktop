@@ -80,6 +80,7 @@ struct Bar {
   HMONITOR monitor = nullptr;
   std::wstring name;
   bool control = false, swap = false;
+  bool mic = false, listening = false, micBlocked = false, audioBlocked = false;
   std::vector<Mark> marks;
   ~Bar() {
     DestroyWindow(panel);
@@ -118,8 +119,12 @@ struct Bar {
         invoke("swap", V());
       else if (x >= 414)
         invoke("kill", V(bar->id));
-      else if (x >= 318 && bar->control)
-        invoke("pause", V(bar->id));
+      else if (x >= 318) {
+        if (bar->control) invoke("pause", V(bar->id));
+      } else if (x >= 240)
+        invoke("muteMic", V(bar->id));
+      else if (x >= 162)
+        invoke("muteAudio", V(bar->id));
       return 0;
     }
     if (msg == WM_TIMER && !top) {
@@ -154,9 +159,18 @@ struct Bar {
           DrawTextW(dc, L"P1 ↔ P2", -1, &swap,
                     DT_CENTER | DT_SINGLELINE | DT_VCENTER);
         }
-        RECT label = {12, 0, 314, 44};
+        RECT label = {12, 0, 158, 44};
         DrawTextW(dc, bar->name.c_str(), -1, &label,
                   DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+        RECT listen = {162, 0, 240, 44}, mic = {240, 0, 318, 44};
+        const auto status = [&](RECT& box, bool blocked, bool active,
+                                const wchar_t* on, const wchar_t* off, const wchar_t* lock) {
+          SetTextColor(dc, active ? RGB(108,235,197) : blocked ? RGB(255,131,136) : RGB(179,194,212));
+          DrawTextW(dc, blocked ? lock : active ? on : off, -1, &box,
+                    DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+        };
+        status(listen, bar->audioBlocked, bar->listening, L"Звук ВКЛ", L"Звук —", L"Звук ×");
+        status(mic, bar->micBlocked, bar->mic, L"MIC ON", L"MIC OFF", L"MIC ×");
         RECT pause = {318, 0, 414, 44}, stop = {414, 0, 522, 44};
         SetTextColor(dc, RGB(108, 235, 197));
         DrawTextW(dc, bar->control ? L"Отозвать" : L"Просмотр", -1, &pause,
@@ -199,10 +213,11 @@ void indicators(const List& rows) {
     bar->name.resize(name.size() + 1);
     MultiByteToWideChar(CP_UTF8, 0, name.c_str(), -1, bar->name.data(),
                         static_cast<int>(bar->name.size()));
-    bar->name = std::wstring(flag(row, "paused") ? L"Пауза  "
-                             : flag(row, "mic")  ? L"MIC ON  "
-                                                 : L"MIC OFF  ") +
-                bar->name.c_str();
+    bar->mic = flag(row, "mic");
+    bar->listening = flag(row, "listening");
+    bar->micBlocked = flag(row, "micBlocked");
+    bar->audioBlocked = flag(row, "audioBlocked");
+    if (flag(row, "paused")) bar->name = L"Пауза  " + bar->name;
     bar->target = reinterpret_cast<HWND>(field(row, "window").LongValue());
     bar->monitor =
         reinterpret_cast<HMONITOR>(field(row, "monitor").LongValue());

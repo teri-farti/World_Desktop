@@ -160,6 +160,13 @@ impl Proof {
                 signal: pair(0),
                 control: pair(1),
                 media: pair(2),
+                audio: Some((
+                    pair(3),
+                    Datagrams {
+                        cipher: pair(4),
+                        seen: 0,
+                    },
+                )),
             },
         })
     }
@@ -170,8 +177,50 @@ pub struct Keys {
     signal: Cipher,
     pub control: Cipher,
     pub media: Cipher,
+    audio: Option<(Cipher, Datagrams)>,
+}
+/// Independent audio key space and bounded replay window for unordered datagrams.
+pub struct Datagrams {
+    cipher: Cipher,
+    seen: u64,
+}
+impl Datagrams {
+    pub fn send(&mut self, data: &[u8]) -> Result<Vec<u8>, Error> {
+        self.cipher.send(data)
+    }
+    pub fn receive(&mut self, data: &[u8]) -> Result<Vec<u8>, Error> {
+        let seq = u64::from_be_bytes(data.get(..8).ok_or(Auth)?.try_into().unwrap());
+        let next = self.cipher.rx.next;
+        let age = next.saturating_sub(seq);
+        if age > 64 || (age > 0 && self.seen & (1 << (age - 1)) != 0) {
+            return Err(Error::Replay);
+        }
+        // Commit the replay bit only after successful authentication.
+        let mut nonce = [0; 12];
+        nonce[4..].copy_from_slice(&seq.to_be_bytes());
+        let result = self
+            .cipher
+            .rx
+            .cipher
+            .decrypt(&nonce.into(), &data[8..])
+            .map_err(|_| Auth)?;
+        if age == 0 {
+            self.cipher.rx.next = seq.checked_add(1).ok_or(Error::Replay)?;
+            self.seen = self
+                .seen
+                .checked_shl((seq - next + 1).min(64) as u32)
+                .unwrap_or(0)
+                | 1;
+        } else {
+            self.seen |= 1 << (age - 1)
+        }
+        Ok(result)
+    }
 }
 impl Keys {
+    pub fn take_audio(&mut self) -> Option<(Cipher, Datagrams)> {
+        self.audio.take()
+    }
     pub fn peer(&self) -> DeviceId {
         self.peer
     }

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 
 import '../../core/ffi/generated/api.dart' as api;
@@ -95,6 +97,32 @@ class HostIndicator extends StatelessWidget {
         ),
         [
           Text(app.label(c.target)),
+          gap,
+          chips([
+            badge(c.listening ? 'Звук передаётся' : 'Звук выключен'),
+            badge(c.mic ? 'Микрофон активен' : 'Микрофон выключен'),
+          ]),
+          if (!c.paused && c.permissions['audio'] == true)
+            SwitchListTile(
+              title: const Text('Запретить прослушивание'),
+              value: c.audioBlocked,
+              onChanged: (v) => app.policy(c, audio: v),
+            ),
+          if (!c.paused && c.permissions['microphone'] == true)
+            SwitchListTile(
+              title: const Text('Заглушить микрофон'),
+              value: c.micBlocked,
+              onChanged: (v) => app.policy(c, mic: v),
+            ),
+          if (!c.paused &&
+              Platform.isWindows &&
+              c.target.containsKey('Physical') &&
+              c.permissions['audio'] == true)
+            SwitchListTile(
+              title: const Text('Заглушить звук локально на хосте'),
+              value: c.localMute,
+              onChanged: (v) => app.policy(c, local: v),
+            ),
           if (c.control && !c.paused) Inbox(app, c),
           gap,
           chips([

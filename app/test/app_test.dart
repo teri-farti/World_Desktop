@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:world_desktop/features/session/session.dart';
+import 'package:world_desktop/features/session/audio.dart';
 import 'package:world_desktop/features/session/exchange.dart';
 import 'package:world_desktop/features/session/stream_view.dart';
 import 'package:world_desktop/features/audit_log/audit_log.dart';
@@ -56,14 +57,81 @@ void main() {
       'encoder': 'Nvenc',
       'decoder': 'D3D11',
       'loss': 32,
+      'audio_metrics': {
+        'buffer_us': 12500,
+        'jitter_us': 1300,
+        'opus_kbps': 123.5,
+        'lost': 3,
+        'played': 72,
+        'drift_ppm': 80,
+        'av_us': 1600,
+      },
       'history': <double>[10, 10],
     };
     await t.pumpWidget(wrap(TelemetryHud(data, expanded: true)));
     expect(find.textContaining('100 FPS    18.0 мс'), findsOneWidget);
     expect(find.text('ABR: Потери пакетов 3.2%'), findsOneWidget);
     expect(find.text('Декодирование'), findsOneWidget);
+    expect(find.textContaining('Opus 124 кбит/с'), findsOneWidget);
+    expect(find.textContaining('Потери 3/72'), findsOneWidget);
     await t.pumpWidget(wrap(TelemetryHud(data)));
     expect(find.text('Декодирование'), findsNothing);
+  });
+  testWidgets('audio panel fits a phone and enforces a missing mic grant', (
+    t,
+  ) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(360, 640);
+    addTearDown(t.view.reset);
+    final app = Desktop();
+    final live = Live(
+      'session',
+      'aa' * 32,
+      {'Game': 42},
+      {},
+      (_) {},
+      permissions: {'audio': true},
+    )..listen = true;
+    addTearDown(live.dispose);
+    app.streams[live.id] = live;
+    await t.pumpWidget(
+      MaterialApp(theme: desktopTheme(true), home: AudioPanel(app, live)),
+    );
+    expect(find.text('Только активная сессия'), findsOneWidget);
+    expect(find.byType(Slider), findsOneWidget);
+    final mic = t.widget<SwitchListTile>(
+      find.widgetWithText(SwitchListTile, 'Микрофон'),
+    );
+    expect(mic.onChanged, isNull);
+    expect(t.takeException(), isNull);
+  });
+  test('inactive sessions only subscribe in mixer mode', () {
+    final s = Live('id', 'peer', {'Game': 42}, {}, (_) {})..listen = true;
+    addTearDown(s.dispose);
+    expect(s.audioSettings(false, false)['listen'], isFalse);
+    expect(s.audioSettings(false, true)['listen'], isTrue);
+    expect(s.audioSettings(true, false)['listen'], isTrue);
+    expect(s.audioProfile['frame_us'], 5000);
+    expect(s.microphone, isFalse);
+  });
+  test('push to talk is a momentary layout control', () {
+    const key = {
+      'kind': 'ptt',
+      'x': 0.1,
+      'y': 0.2,
+      'toggle': false,
+      'code': '0',
+      'label': 'PTT',
+    };
+    expect(parseLayout(jsonEncode([key])).single['kind'], 'ptt');
+    expect(
+      () => parseLayout(
+        jsonEncode([
+          {...key, 'toggle': true},
+        ]),
+      ),
+      throwsFormatException,
+    );
   });
   testWidgets('slots send one-based swap for buttons and drag', (t) async {
     final calls = <(int, int)>[];

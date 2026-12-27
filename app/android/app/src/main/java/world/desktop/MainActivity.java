@@ -24,6 +24,15 @@ public final class MainActivity extends FlutterActivity {
   private TabletInput input;
   private String focused;
   private boolean writing, tracking;
+  private MethodChannel.Result permission;
+  @Override public void onRequestPermissionsResult(int code,String[] names,int[] grants) {
+    super.onRequestPermissionsResult(code,names,grants);
+    if (code == 418 && permission != null) {
+      boolean ok = grants.length > 0 && grants[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+      permission.success(ok);
+      permission=null;
+    }
+  }
   private final RectF video = new RectF(), viewport = new RectF();
 
   private final class Output {
@@ -99,6 +108,22 @@ public final class MainActivity extends FlutterActivity {
               }
             });
             return;
+          case "recordPermission": {
+            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED) result.success(true);
+            else if (permission != null) result.success(false);
+            else {
+              permission=result;
+              requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO},418);
+            }
+            return;
+          }
+          case "audio": {
+            boolean listen = call.argument("listen");
+            boolean mic = call.argument("mic");
+            SessionService.audio(listen,mic);
+            break;
+          }
           case "attach": {
             String id = call.argument("id");
             String codec = call.argument("codec");
@@ -219,6 +244,7 @@ public final class MainActivity extends FlutterActivity {
   }
   @Override
   protected void onPause() {
+    if (channel != null) channel.invokeMethod("releasePtt", null);
     if (input != null)
       input.pause();
     super.onPause();

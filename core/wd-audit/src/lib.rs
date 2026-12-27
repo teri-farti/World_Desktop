@@ -5,6 +5,8 @@ pub enum Event {
     Connected,
     Disconnected,
     Control(bool),
+    Microphone(bool),
+    Listening(bool),
     Suspended,
     Resumed,
     Used(Permissions),

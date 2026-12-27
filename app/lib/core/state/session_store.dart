@@ -41,7 +41,67 @@ class Desktop extends Cubit<int> {
   Json? identity;
   String get id => identity?['id'] ?? '';
   String? failure;
-  int page = 0, active = 0;
+  int page = 0, _active = 0;
+  bool mixer = false;
+  int get active => _active;
+  set active(int i) {
+    _active = i;
+    for (final (index, s) in streams.values.indexed) {
+      if (index != i) {
+        s.pressed = false;
+        s.microphone = false;
+      }
+    }
+    syncAudio();
+  }
+
+  Future<void> _sound = Future.value();
+  Future<void> syncAudio() {
+    // Serialize control edges from multiple pointers and rapid tab changes.
+    return _sound = _sound.then(
+      (_) => run(() async {
+        final all = streams.values.toList();
+        if (all.isEmpty) return;
+        if (Platform.isAndroid) {
+          await native.invokeMethod('audio', {
+            'listen': all.indexed.any(
+              (e) => e.$2.listen && (mixer || e.$1 == active),
+            ),
+            'mic': all.any((s) => s.microphone),
+          });
+        }
+        for (final (i, s) in all.indexed) {
+          if (s.closed) continue;
+          await run(
+            () => api.audioConfig(
+              sessionId: s.id,
+              profile: jsonEncode(s.audioSettings(i == active, mixer)),
+            ),
+          );
+        }
+      }),
+    );
+  }
+
+  Future<void> talk(Live s, bool pressed) async {
+    if (s.closed || !s.microphone || s.audioProfile['ptt'] != true) return;
+    s.pressed = pressed;
+    await syncAudio();
+  }
+
+  Future<void> policy(Connection c, {bool? mic, bool? audio, bool? local}) =>
+      run(
+        () => api.audioConfig(
+          sessionId: c.id,
+          profile: jsonEncode({
+            'host': {
+              'mic_blocked': mic ?? c.micBlocked,
+              'audio_blocked': audio ?? c.audioBlocked,
+              'local_mute': local ?? c.localMute,
+            },
+          }),
+        ),
+      );
   bool theater = false;
   bool dark = true, hosting = false, busy = false, pip = false;
   bool get connected => identity != null && failure == null;
@@ -217,6 +277,11 @@ class Desktop extends Cubit<int> {
 
   Future<dynamic> platformEvent(MethodCall c) async {
     switch (c.method) {
+      case 'releasePtt':
+        for (final live in streams.values) {
+          live.pressed = false;
+        }
+        await syncAudio();
       case 'pipMode':
         pip = c.arguments == true;
         update();
@@ -230,6 +295,18 @@ class Desktop extends Cubit<int> {
           reopen.removeWhere((_, v) => v.peer == found.peer);
         }
         await run(() => api.disconnect(sessionId: id));
+      case 'muteAudio':
+      case 'muteMic':
+        final connection = incoming
+            .where((x) => x.id == c.arguments)
+            .firstOrNull;
+        if (connection != null) {
+          if (c.method == 'muteMic') {
+            await policy(connection, mic: !connection.micBlocked);
+          } else {
+            await policy(connection, audio: !connection.audioBlocked);
+          }
+        }
       case 'pause':
         await run(
           () => api.grantControl(sessionId: c.arguments, enabled: false),
@@ -258,6 +335,9 @@ class Desktop extends Cubit<int> {
               incoming.any((p) => p.slot == 'P2' && !p.paused) &&
               !c.paused,
           'mic': c.mic,
+          'listening': c.listening,
+          'micBlocked': c.micBlocked,
+          'audioBlocked': c.audioBlocked,
           'control': c.control,
           'paused': c.paused,
           'window': c.target['Window'] ?? c.target['Game'] ?? 0,
@@ -346,13 +426,27 @@ class Desktop extends Cubit<int> {
         permissions: e['permissions'] ?? {},
       );
       streams[sid] = live;
-      active = streams.length - 1;
+      live.listen = live.permissions['audio'] == true;
+      _active = streams.length - 1;
       go(2);
       try {
         await live.start();
+        if (!live.closed) active = streams.values.toList().indexOf(live);
       } catch (err) {
         await api.disconnect(sessionId: sid);
         rethrow;
+      }
+    } else if (e['audio_metrics'] is Json) {
+      streams[sid]?.audioMetrics = e['audio_metrics'];
+    } else if (e['audio_error'] != null) {
+      notify('Аудио • ${e['audio_error']}');
+    } else if (e['sound'] is Json) {
+      final live = streams[sid];
+      if (live != null) {
+        live.listening = e['sound']['listen'] == true;
+        live.transmitting = e['sound']['mic'] == true;
+        if (!live.listening) live.audioMetrics = null;
+        update();
       }
     } else if (e['telemetry'] != null) {
       final live = streams[sid];

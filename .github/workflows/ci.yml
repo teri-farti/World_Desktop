@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup component add rustfmt clippy
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg libopus-dev libpipewire-0.3-dev
       - run: ./scripts/check.ps1
         shell: pwsh
       - run: python -m compileall -q drivers/linux-seat
@@ -29,7 +29,7 @@ jobs:
       - name: Install Linux texture and build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libepoxy-dev libx11-dev libavcodec-dev libavutil-dev libdrm-dev
+          sudo apt-get install -y libopus-dev libpipewire-0.3-dev clang cmake ninja-build pkg-config libgtk-3-dev libepoxy-dev libx11-dev libavcodec-dev libavutil-dev libdrm-dev
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter build linux --debug --no-pub

@@ -44,8 +44,8 @@ const rights = {
     'drag_drop': 'Drag-and-Drop файлов',
   },
   'Сеанс': {
-    'audio': 'Звук',
-    'microphone': 'Микрофон',
+    'audio': 'Слушать звук выбранной цели',
+    'microphone': 'Передавать микрофон клиента',
     'wake': 'Wake-on-LAN',
     'launch_app': 'Запуск приложений',
     'transfer_window': 'Перенос окон',
@@ -114,10 +114,20 @@ class Connection {
       slot = row['session']['slot'],
       control = row['controlling'],
       paused = row['suspended'],
-      mic = row['microphone'];
+      mic = row['microphone'] == true,
+      listening = row['listening'] == true,
+      audioBlocked = row['audio_blocked'] == true,
+      micBlocked = row['mic_blocked'] == true,
+      localMute = row['local_mute'] == true;
   final String id, peer;
   final String? slot;
-  final bool control, paused, mic;
+  final bool control,
+      paused,
+      mic,
+      listening,
+      audioBlocked,
+      micBlocked,
+      localMute;
   final Json target, permissions;
   bool get canControl => [
     ...inputFlags,

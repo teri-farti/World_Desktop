@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'permissions.dart';
 
 const types = {
+  'ptt': 'Микрофон • удерживать',
   'stick': 'Стик',
   'dpad': 'D-Pad',
   'pad': 'Геймпад',
@@ -31,6 +32,7 @@ List<Json> parseLayout(String source) {
         b['label'] is! String ||
         b['label'].length > 32 ||
         b['toggle'] is! bool ||
+        (b['kind'] == 'ptt' && b['toggle'] == true) ||
         b['code'] is! String ||
         b['code'].length > 120 ||
         !['x', 'y'].every((k) => b[k] is num && b[k] >= 0 && b[k] <= 1))

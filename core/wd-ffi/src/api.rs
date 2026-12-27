@@ -282,16 +282,7 @@ pub fn register_route(url: String) -> Result<String, String> {
     Ok(json!({"route":hex::encode(id.0),"reader":hex::encode(read.0)}).to_string())
 }
 pub fn audio_config(session_id: String, profile: String) -> Result<(), String> {
-    let p: AudioProfile = serde_json::from_str(&profile).map_err(error)?;
-    let id = SessionId(bytes(&session_id)?);
-    host(|h| {
-        let s = h.current(id).map_err(error)?;
-        if !s.scope.permissions.audio {
-            return Err("Audio denied".into());
-        }
-        emit(json!({"session":session_id,"audio":p}));
-        Ok(())
-    })
+    sound::configure(SessionId(bytes(&session_id)?), &profile)
 }
 pub fn create_display(video: String) -> Result<u64, String> {
     display(serde_json::from_str(&video).map_err(error)?)

@@ -9,7 +9,14 @@ import '../session/session.dart';
 export '../../core/state/layout.dart' show parseLayout;
 
 class Controls extends StatefulWidget {
-  const Controls(this.app, this.live, this.edit, {super.key});
+  const Controls(
+    this.app,
+    this.live,
+    this.edit, {
+    super.key,
+    this.pttOnly = false,
+  });
+  final bool pttOnly;
   final Desktop app;
   final Live live;
   final bool edit;
@@ -47,6 +54,8 @@ class _ControlsState extends State<Controls> {
         widget.app.pen['activation'] == 'aim' &&
         (b['label'] == 'LT' || b['kind'] == 'mouse' && code == 2);
     switch (b['kind']) {
+      case 'ptt':
+        await widget.app.talk(live, down);
       case 'key':
         await key(code, down);
       case 'macro':
@@ -118,20 +127,22 @@ class _ControlsState extends State<Controls> {
                 gap,
                 field('Подпись • LT для курка', label, (v) => label = v),
                 gap,
-                field(
-                  kind == 'macro'
-                      ? 'Скан-коды через запятую'
-                      : kind == 'key'
-                      ? 'Скан-код'
-                      : 'Маска кнопки',
-                  code,
-                  (v) => code = v,
-                ),
-                SwitchListTile(
-                  title: const Text('Переключатель'),
-                  value: toggle,
-                  onChanged: (v) => change(() => toggle = v),
-                ),
+                if (kind != 'ptt')
+                  field(
+                    kind == 'macro'
+                        ? 'Скан-коды через запятую'
+                        : kind == 'key'
+                        ? 'Скан-код'
+                        : 'Маска кнопки',
+                    code,
+                    (v) => code = v,
+                  ),
+                if (kind != 'ptt')
+                  SwitchListTile(
+                    title: const Text('Переключатель'),
+                    value: toggle,
+                    onChanged: (v) => change(() => toggle = v),
+                  ),
               ],
             ),
           ),
@@ -153,9 +164,9 @@ class _ControlsState extends State<Controls> {
     if (accepted) {
       final b = {
         'kind': kind,
-        'code': code,
+        'code': kind == 'ptt' ? '0' : code,
         'label': label,
-        'toggle': toggle,
+        'toggle': kind != 'ptt' && toggle,
         'x': button?['x'] ?? .5,
         'y': button?['y'] ?? .5,
       };
@@ -208,7 +219,7 @@ class _ControlsState extends State<Controls> {
   }
 
   Widget control(Json b, Size bounds) {
-    final size = ['pad', 'key', 'mouse', 'macro'].contains(b['kind'])
+    final size = ['pad', 'key', 'mouse', 'macro', 'ptt'].contains(b['kind'])
         ? 60.0
         : 106.0;
     final w = (bounds.width - size).clamp(1.0, double.infinity),
@@ -278,7 +289,8 @@ class _ControlsState extends State<Controls> {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (_, box) => Stack(
       children: [
-        for (final b in items) control(b, box.biggest),
+        for (final b in items)
+          if (!widget.pttOnly || b['kind'] == 'ptt') control(b, box.biggest),
         if (widget.edit)
           Align(
             alignment: Alignment.bottomCenter,

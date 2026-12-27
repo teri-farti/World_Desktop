@@ -9,6 +9,11 @@ pub enum Check {
     TabletDisplay,
     GuestSeat,
     AudioDevices,
+    AudioCodec,
+    ProcessLoopback,
+    PipeWire,
+    VirtualAudio,
+    Microphone,
     Uinput,
     GamepadBackend,
     NatType,
@@ -23,6 +28,11 @@ pub const CHECKS: &[Check] = &[
     Check::TabletDisplay,
     Check::GuestSeat,
     Check::AudioDevices,
+    Check::AudioCodec,
+    Check::ProcessLoopback,
+    Check::PipeWire,
+    Check::VirtualAudio,
+    Check::Microphone,
     Check::Uinput,
     Check::GamepadBackend,
     Check::NatType,
@@ -75,8 +85,12 @@ const CHECK_PNP: &str = concat!(
     "$_.Status -eq 'OK' -and $_.FriendlyName -match ",
     "'Indirect Display|Virtual Display|IddCx|WorldDesktop' })) {exit 1}"
 );
-const CHECK_AUDIO: &str =
-    "if (!(Get-PnpDevice -Class AudioEndpoint -PresentOnly -Status OK)){exit 1}";
+fn audio_result<T>(r: std::io::Result<T>, name: &str) -> Status {
+    match r {
+        Ok(_) => Status::Available(name.into()),
+        Err(e) => Status::Missing(format!("{name} ({e})")),
+    }
+}
 fn powershell(script: &str) -> bool {
     check_command(
         "powershell.exe",
@@ -118,11 +132,34 @@ impl Probe for System {
             GuestSeat if cfg!(target_os="linux") => result(
                 check_command("systemd-run",&["--version"]) &&
                 check_command("/usr/bin/python3",&["-I","-c","from Xlib.ext import xtest"]) &&
+                ["dbus-daemon","pipewire","pipewire-pulse","wireplumber","pactl","pacat"]
+                    .iter().all(|tool|std::path::Path::new("/usr/bin").join(tool).is_file()) &&
                 check_command("gst-inspect-1.0",&["ximagesrc"]) &&
                 check_command("gamescope",&["--version"]),
-                "systemd-run, Python XTEST, GStreamer ximagesrc and gamescope (UID and permissions require a live test)"),
-            AudioDevices if cfg!(windows) => result(powershell(CHECK_AUDIO),"active audio endpoint"),
-            AudioDevices if cfg!(target_os="linux") => result(check_command("wpctl",&["get-volume","@DEFAULT_AUDIO_SINK@"]),"PipeWire default sink"),
+                "systemd-run, Python XTEST, GStreamer ximagesrc, gamescope, private PipeWire graph tools (UID and permissions require a live test)"),
+            AudioCodec=>audio_result(wd_audio::self_test(),"Opus 48 kHz mono/stereo/5.1/7.1, 2.5/5/10 ms, PLC"),
+            AudioDevices=>audio_result(wd_audio::Device::open(wd_audio::Port::Speakers,2).and_then(|mut d|d.tick()),"48 kHz stereo output"),
+            #[cfg(windows)]
+            ProcessLoopback=>audio_result(wd_audio::Device::open(wd_audio::Port::Process(std::process::id()),2).and_then(|mut d|d.tick()),"WASAPI Application Loopback"),
+            #[cfg(windows)]
+            Microphone=>audio_result(wd_audio::probe_endpoint(true),"Active WASAPI microphone endpoint"),
+            #[cfg(windows)]
+            VirtualAudio=>audio_result(wd_audio::Cable::reserve().and_then(|bus|{
+                let mut sink=wd_audio::Device::open(bus.capture(),2)?;
+                let mut mic=wd_audio::Device::open(bus.inject(),1)?;
+                sink.tick()?;
+                mic.tick()
+            }),"WD_AUDIO_DEVICES free sink + virtual microphone"),
+            #[cfg(target_os="linux")]
+            PipeWire=>result(check_command("pw-cli",&["info","0"]) && check_command("pw-cat",&["--version"]) && check_command("pw-dump",&[]),"PipeWire graph, pw-cat and node enumeration"),
+            #[cfg(target_os="linux")]
+            ProcessLoopback=>result(check_command("pw-dump",&[])||check_command("pactl",&["-f","json","list","sink-inputs"]),"PipeWire/PulseAudio stream enumeration"),
+            #[cfg(target_os="linux")]
+            VirtualAudio=>audio_result(wd_audio::VirtualMic::create(&format!("{:016x}",rand::random::<u64>())),"Create and release null sink + remapped microphone"),
+            #[cfg(target_os="linux")]
+            Microphone=>result(check_command("wpctl",&["get-volume","@DEFAULT_AUDIO_SOURCE@"])||check_command("pactl",&["get-source-volume","@DEFAULT_SOURCE@"]),"PipeWire/PulseAudio microphone endpoint"),
+            #[cfg(target_os="android")]
+            Microphone=>audio_result(wd_audio::Device::open(wd_audio::Port::Microphone,1),"AAudio input with RECORD_AUDIO"),
             Uinput|GamepadBackend if cfg!(target_os="linux") => result(std::fs::OpenOptions::new().write(true).open("/dev/uinput").is_ok(),"writable /dev/uinput"),
             GamepadBackend if cfg!(windows) => result(check_command("sc.exe",&["query","ViGEmBus"]),"ViGEmBus service (retired, archived 2023-11-02)"),
             NatType => nat_status(self.stun.as_deref()),
@@ -135,6 +172,31 @@ pub fn diagnostics(stun: Option<String>) -> Vec<String> {
         .into_iter()
         .map(|(c, s)| format!("{c:?} {s:?}"))
         .collect()
+}
+#[test]
+fn audio_diagnostics_distinguish_endpoint_failures() {
+    assert!(matches!(
+        System::default().inspect(Check::AudioCodec),
+        Status::Available(_)
+    ));
+    assert!(
+        matches!(audio_result::<()>(Err(std::io::ErrorKind::PermissionDenied.into()),"mic"),Status::Missing(s) if s.contains("mic"))
+    );
+    assert_eq!(
+        CHECKS
+            .iter()
+            .filter(|v| matches!(
+                v,
+                Check::Microphone
+                    | Check::AudioCodec
+                    | Check::AudioDevices
+                    | Check::VirtualAudio
+                    | Check::PipeWire
+                    | Check::ProcessLoopback
+            ))
+            .count(),
+        6
+    );
 }
 #[test]
 fn no_unrequested_external_probe() {
