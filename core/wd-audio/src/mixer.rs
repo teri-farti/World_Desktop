@@ -23,16 +23,25 @@ struct Track {
 }
 pub struct Playback {
     pcm: Producer<f32>,
+    channels: usize,
     level: Arc<AtomicU32>,
     failed: Arc<AtomicBool>,
 }
 impl Playback {
     pub fn level(&self, gain: f32) {
-        self.level.store(gain.clamp(0., 1.).to_bits(), Relaxed)
+        let gain = if gain.is_finite() {
+            gain.clamp(0., 1.)
+        } else {
+            0.
+        };
+        self.level.store(gain.to_bits(), Relaxed)
     }
     pub fn write(&mut self, samples: &[f32]) -> io::Result<()> {
         if self.failed.load(Relaxed) {
             return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        if !samples.len().is_multiple_of(self.channels) || samples.iter().any(|s| !s.is_finite()) {
+            return Err(io::ErrorKind::InvalidData.into());
         }
         if self.pcm.slots() >= samples.len() {
             let _ = self.pcm.push_partial_slice(samples);
@@ -65,6 +74,7 @@ impl Mixer {
         });
         Playback {
             pcm: tx,
+            channels: ch,
             level,
             failed,
         }
@@ -206,6 +216,39 @@ pub fn focus(on: bool, delay_us: u32, reopen: bool) {
     FOCUS.store(on, Relaxed);
     if reopen {
         ROUTE.fetch_add(1, Relaxed);
+    }
+}
+#[test]
+fn four_tracks_keep_channels_aligned_during_underflow_and_recovery() {
+    let mut m = Mixer {
+        channels: 2,
+        mix_all: true,
+        ..Default::default()
+    };
+    let mut tracks = [1, 2, 3, 4].map(|id| m.add(SessionId([id; 16]), 2));
+    for track in &tracks {
+        track.level(1.);
+    }
+    let left = [0.125, 0.].repeat(120);
+    let right = [0., 0.25].repeat(120);
+    let mut out = [0.; 240];
+    assert!(tracks[0].write(&[0.75]).is_err());
+    assert!(tracks[0].write(&[f32::NAN, 1.]).is_err());
+    for tick in 0..4 {
+        for track in &mut tracks[..3] {
+            track.write(&left).unwrap();
+        }
+        if tick != 1 {
+            tracks[3].write(&right).unwrap();
+        }
+        if tick == 3 {
+            tracks[3].level(f32::NAN);
+        }
+        m.mix(&mut out);
+        assert!(out.iter().all(|s| s.is_finite()));
+        assert!((out[238] - 0.375).abs() < 0.001);
+        let expected = if tick % 2 == 0 { 0.25 } else { 0. };
+        assert!((out[239] - expected).abs() < 0.001);
     }
 }
 #[test]
