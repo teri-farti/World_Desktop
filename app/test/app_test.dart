@@ -366,6 +366,22 @@ void main() {
     live.sample(packet(3));
     expect(live.hud.value['encoder'], 'enc1');
     expect(live.hud.value['telemetry']['render_us'], 1320);
+    live.sample({
+      'telemetry': {'frame': 3, 'render_us': 800},
+      'presented': 3,
+      'latency': {'render_ms': .8},
+    });
+    live.refresh = -300000;
+    live.sample(packet(4));
+    expect(live.hud.value['latency']['render_ms'], .8);
+    live.sample({
+      'telemetry': {'frame': 2, 'render_us': 5000},
+      'presented': 2,
+    });
+    live.refresh = -300000;
+    live.sample(packet(5));
+    expect(live.hud.value['encoder'], 'enc5');
+    expect(live.hud.value['confirmed'], isFalse);
     live.dispose();
   });
   test(

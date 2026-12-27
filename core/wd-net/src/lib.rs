@@ -375,8 +375,8 @@ mod tests {
         let mut packet = [0; 128];
         assert_eq!(socket.recv(&mut packet).unwrap(), 102);
         assert_eq!(&packet[..6], &[255; 6]);
-        for chunk in packet[6..102].chunks_exact(6) {
-            assert_eq!(chunk, mac);
+        for chunk in packet[6..102].as_chunks::<6>().0 {
+            assert_eq!(*chunk, mac);
         }
     }
 
