@@ -164,6 +164,12 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
             pending: None,
         }
     }
+    pub fn verify_journal(&mut self, head: [u8; 32]) -> std::io::Result<()> {
+        self.journal.verify(head).inspect_err(|_| {
+            self.failed = true;
+            self.stop_all();
+        })
+    }
     pub fn journal(&self) -> &J {
         &self.journal
     }
@@ -227,6 +233,9 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
         ip: IpAddr,
         credential: Credential<'_>,
     ) -> Result<SessionId, Error> {
+        if self.failed {
+            return Err(Unavailable);
+        }
         let client = keys.peer();
         let fp = keys.fingerprint();
         let mut invite = None;
@@ -683,10 +692,11 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
             if link.session.slot.is_some() {
                 self.pads.release(link.session.client);
             }
-            if self
-                .journal
-                .append(link.record(Event::Disconnected))
-                .is_err()
+            if !self.failed
+                && self
+                    .journal
+                    .append(link.record(Event::Disconnected))
+                    .is_err()
             {
                 self.failed = true;
             }

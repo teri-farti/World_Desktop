@@ -18,6 +18,7 @@ impl Limiter {
             .iter()
             .filter_map(|k| self.entries.get(k))
             .filter_map(|(_, end)| end.checked_duration_since(now))
+            .filter(|wait| !wait.is_zero())
             .max();
         if let Some(wait) = delay {
             return Err(Error::RetryAfter(wait));
@@ -80,6 +81,32 @@ impl HostPin {
         }
         Ok(())
     }
+}
+#[test]
+fn host_pin_enforces_cooldown_and_accepts_at_deadline() {
+    let mut pin = HostPin::new(b"123456").unwrap();
+    let ip = [192, 0, 2, 1].into();
+    let device = DeviceId([4; 32]);
+    assert_eq!(
+        pin.verify(ip, device, b"000000"),
+        Err(Error::Authentication)
+    );
+    let end = pin.limits.entries[&Budget::Host].1;
+    assert_eq!(
+        pin.limits
+            .check(&[Budget::Host], end - Duration::from_millis(1)),
+        Err(Error::RetryAfter(Duration::from_millis(1)))
+    );
+    assert!(pin.limits.check(&[Budget::Host], end).is_ok());
+    assert_eq!(
+        pin.verify(ip, device, b"123456"),
+        Err(Error::Authentication)
+    );
+    for (_, deadline) in pin.limits.entries.values_mut() {
+        *deadline = Instant::now();
+    }
+    pin.verify(ip, device, b"123456").unwrap();
+    assert!(pin.limits.entries.is_empty());
 }
 #[test]
 fn exponential_backoff_covers_rotating_addresses() {

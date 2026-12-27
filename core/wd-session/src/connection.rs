@@ -563,8 +563,15 @@ mod tests {
         host.resume(*id, keys).unwrap();
         host.input(*id, gyro()).unwrap();
         assert_eq!(pads.0.lock().unwrap().last().unwrap().1.buttons, 0);
-        host.stop_all();
+        host.verify_journal(host.journal().head()).unwrap();
+        let count = host.journal().count();
+        assert!(host.verify_journal([0; 32]).is_err());
         assert!(host.indicators().is_empty());
+        assert_eq!(host.journal().count(), count);
+        assert_eq!(
+            host.accept(keys, [127, 0, 0, 1].into(), Credential::Paired),
+            Err(Unavailable)
+        );
     }
     #[tokio::test]
     async fn encrypted_guest_watchdog_and_audit() {
@@ -625,10 +632,38 @@ mod tests {
         assert!(!host.indicators()[0].microphone);
         assert_eq!(host.set_audio(id, false, true), Err(Unauthorized));
         assert!(host.clipboard(id, false, None).is_err());
+        assert_eq!(
+            host.input(
+                id,
+                wd_input::Input::Key {
+                    scan: 30,
+                    down: true
+                }
+            ),
+            Err(Unauthorized)
+        );
+        assert_eq!(
+            host.input(
+                id,
+                wd_input::Input::Mouse {
+                    dx: 1,
+                    dy: 1,
+                    buttons: 1
+                }
+            ),
+            Err(Unauthorized)
+        );
         assert!(host.observe(id, &Spectator::GrantControl(a.id)).is_err());
         host.control(id, true).unwrap();
         assert_eq!(host.clipboard(id, false, None).unwrap(), Vec::<u8>::new());
         assert!(host.clipboard(id, true, None).is_err());
+        for drag in [true, false] {
+            assert_eq!(
+                host.file(id, dir.path(), "sample.txt", b"sample", drag),
+                Err(Unauthorized)
+            );
+            assert!(!dir.path().join("sample.txt").exists());
+        }
         let payload = vec![b'a'; BLOCK * 3 + 13];
         let msg = Message::Clipboard {
             image: false,

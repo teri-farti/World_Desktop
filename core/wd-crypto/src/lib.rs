@@ -101,6 +101,30 @@ mod tests {
         assert!(matches!(rx.receive(&old), Err(Error::Replay)));
     }
     #[test]
+    fn reconnect_uses_fresh_control_and_media_sessions() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let mut t = Trust(Memory::default());
+        for device in [&a, &b] {
+            t.approve(device.id, None, device.public()).unwrap();
+        }
+        let open = || {
+            let (x, y) = pair(&a, &b);
+            (x.finish(&t).unwrap(), y.finish(&t).unwrap())
+        };
+        let (mut first, _) = open();
+        let (mut next, mut peer) = open();
+        for (old, new, remote) in [
+            (&mut first.control, &mut next.control, &mut peer.control),
+            (&mut first.media, &mut next.media, &mut peer.media),
+        ] {
+            let a = old.send(b"frame").unwrap();
+            let b = new.send(b"frame").unwrap();
+            assert_ne!(a, b);
+            assert!(remote.receive(&a).is_err());
+            assert_eq!(remote.receive(&b).unwrap(), b"frame");
+        }
+    }
+    #[test]
     fn tofu_blocks_unknown_changed_and_stale_approval() {
         let mut t = Trust(Memory::default());
         let a = t.identity().unwrap();

@@ -254,9 +254,9 @@ pub fn swap_gamepad_slots(slot_a: u8, slot_b: u8) -> Result<(), String> {
     Ok(())
 }
 pub fn audit(index: u64, count: u32) -> Result<String, String> {
-    host(|h| {
+    let result = host(|h| {
+        h.verify_journal(h.journal().head()).map_err(error)?;
         let journal = h.journal();
-        journal.verify(journal.head()).map_err(error)?;
         let mut entries = Vec::new();
         for i in index..index.saturating_add(count.min(200) as u64) {
             let Some(e) = journal.read(i).map_err(error)? else {
@@ -265,7 +265,11 @@ pub fn audit(index: u64, count: u32) -> Result<String, String> {
             entries.push(e)
         }
         serde_json::to_string(&entries).map_err(error)
-    })
+    });
+    if result.is_err() {
+        changed();
+    }
+    result
 }
 pub fn wake_lan(mac: String) -> Result<(), String> {
     wd_net::wake_lan(

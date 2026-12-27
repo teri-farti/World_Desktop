@@ -144,6 +144,8 @@ impl<V: Vault> LocalJournal for Journal<V> {
         if self.poisoned {
             return Err(invalid());
         }
+        // Never replace an unexpected OS checkpoint with a new one.
+        self.anchor()?;
         if let Event::WindowTitle(title) = &record.event {
             if let Some(site) = title.split_whitespace().find(|word| {
                 url::Url::parse(word)
@@ -211,7 +213,7 @@ impl<V: Vault> LocalJournal for Journal<V> {
             }
             prev = e.digest;
         }
-        if prev != trusted_head || prev != self.head {
+        if file.stream_position()? != self.len || prev != trusted_head || prev != self.head {
             return Err(invalid());
         }
         Ok(())
@@ -252,6 +254,69 @@ mod tests {
             Ok(())
         }
     }
+    fn record(n: u64) -> Record {
+        Record {
+            at_unix_ms: n,
+            session: SessionId([1; 16]),
+            peer: DeviceId([2; 32]),
+            workspace: None,
+            fingerprint: Fingerprint([3; 32]),
+            event: Event::Connected,
+        }
+    }
+
+    #[test]
+    fn verify_detects_changed_record_and_deleted_middle_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log");
+        let mut j = Journal::open(&path, Anchor::default()).unwrap();
+        for n in 1..=3 {
+            j.append(record(n)).unwrap();
+        }
+        let start = j.offsets[1].0 as usize;
+        let end = j.offsets[2].0 as usize;
+        let mut bytes = vec![];
+        let file = j.file.get_mut().unwrap();
+        file.rewind().unwrap();
+        file.read_to_end(&mut bytes).unwrap();
+        // Keep valid JSON and the same length. Supply a separate file as verification input.
+        let mut changed = bytes.clone();
+        let field = br#""at_unix_ms":2"#;
+        let pos = changed[start..end]
+            .windows(field.len())
+            .position(|s| s == field)
+            .unwrap();
+        changed[start + pos + field.len() - 1] = b'9';
+        let rewrite = |j: &mut Journal<Anchor>, content: &[u8]| {
+            let mut f = tempfile::tempfile().unwrap();
+            f.write_all(content).unwrap();
+            *j.file.get_mut().unwrap() = f;
+        };
+        rewrite(&mut j, &changed);
+        assert!(j.verify(j.head()).is_err());
+        assert!(j.read(1).is_err());
+        rewrite(&mut j, &bytes);
+        j.verify(j.head()).unwrap();
+        let anchor = j.vault.clone();
+        bytes.drain(start..end);
+        rewrite(&mut j, &bytes);
+        assert!(j.verify(j.head()).is_err());
+        drop(j);
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(Journal::open(&path, anchor).is_err());
+    }
+
+    #[test]
+    fn changed_checkpoint_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut j = Journal::open(dir.path().join("log"), Anchor::default()).unwrap();
+        j.append(record(1)).unwrap();
+        j.vault.0 = None;
+        assert!(j.append(record(2)).is_err());
+        assert!(j.vault.0.is_none());
+        assert_eq!(j.count(), 1);
+    }
+
     #[test]
     fn chain_rejects_edits_and_truncation() {
         let dir = tempfile::tempdir().unwrap();
