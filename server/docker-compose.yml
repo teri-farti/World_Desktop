@@ -53,7 +53,7 @@ services:
       - --log-file=/dev/null
       - --simple-log
       - --pidfile=/tmp/turn.pid
-      - --userdb=:memory:
+      - '--userdb=:memory:'
       - --total-quota=40
       - --denied-peer-ip=0.0.0.0-0.255.255.255
       - --denied-peer-ip=10.0.0.0-10.255.255.255

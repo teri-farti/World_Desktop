@@ -32,11 +32,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - if: matrix.target != 'server'
+      - if: matrix.target != 'server' && runner.arch != 'ARM64'
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           flutter-version: '3.50.4'
+      # The release index has no prebundled Linux ARM64 SDK. The tagged
+      # Flutter tool bootstraps the published ARM64 Dart and engine artifacts.
+      - if: runner.arch == 'ARM64'
+        run: |
+          git clone --depth 1 --branch 3.50.4 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/flutter/bin/flutter" config --enable-linux-desktop
       - if: runner.os == 'Linux' && matrix.target != 'server'
         run: |
           sudo apt-get update
