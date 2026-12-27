@@ -43,8 +43,13 @@ public final class MainActivity extends FlutterActivity {
     Output(FlutterEngine engine, int width, int height, int fps) {
       this.fps = fps;
       entry = engine.getRenderer().createSurfaceTexture();
-      entry.surfaceTexture().setDefaultBufferSize(width, height);
-      surface = new Surface(entry.surfaceTexture());
+      try {
+        entry.surfaceTexture().setDefaultBufferSize(width, height);
+        surface = new Surface(entry.surfaceTexture());
+      } catch (RuntimeException e) {
+        entry.release();
+        throw e;
+      }
     }
     void release() {
       worker.execute(() -> {
@@ -65,6 +70,8 @@ public final class MainActivity extends FlutterActivity {
     focused = null;
     input = null;
     writing = tracking = false;
+    video.setEmpty();
+    viewport.setEmpty();
   }
 
   private void updateRefreshRate() {
@@ -130,9 +137,14 @@ public final class MainActivity extends FlutterActivity {
             int w = call.argument("width"), h = call.argument("height");
             if (outputs.containsKey(id))
               throw new IllegalStateException("Duplicate session");
-            startForegroundService(new Intent(this, SessionService.class));
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             Output out = new Output(engine, w, h, call.argument("fps"));
+            try {
+              startForegroundService(new Intent(this, SessionService.class));
+            } catch (RuntimeException e) {
+              out.release();
+              throw e;
+            }
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             outputs.put(id, out);
             updateRefreshRate();
             String mime = codec.equals("Hevc") ? "video/hevc"
@@ -162,7 +174,12 @@ public final class MainActivity extends FlutterActivity {
             focused = id;
             input = new TabletInput(this, id);
             writing = Boolean.TRUE.equals(call.argument("enabled"));
-            input.configure(call.arguments());
+            try {
+              input.configure(call.arguments());
+            } catch (RuntimeException e) {
+              stopInput();
+              throw e;
+            }
             break;
           }
           case "rect": {
@@ -245,6 +262,7 @@ public final class MainActivity extends FlutterActivity {
   @Override
   protected void onPause() {
     if (channel != null) channel.invokeMethod("releasePtt", null);
+    tracking = false;
     if (input != null)
       input.pause();
     super.onPause();

@@ -28,7 +28,8 @@ public final class TabletInput implements AutoCloseable, SensorEventListener {
   private float gainX, gainY, dead, curve;
   private String button;
   private volatile boolean active;
-  private boolean enabled;
+  private boolean enabled, inContact;
+  private float lastX, lastY;
   private android.os.HandlerThread thread;
   private android.os.Handler handler;
 
@@ -133,6 +134,10 @@ public final class TabletInput implements AutoCloseable, SensorEventListener {
   @Override
   public void onAccuracyChanged(Sensor sensor, int accuracy) {}
   public void pause() {
+    if (inContact) {
+      pen(session, lastX, lastY, 0, 0, 0, 1);
+      inContact = false;
+    }
     sensors.unregisterListener(this);
     if (thread != null)
       thread.quit();
@@ -179,7 +184,13 @@ public final class TabletInput implements AutoCloseable, SensorEventListener {
         | (tool == MotionEvent.TOOL_TYPE_ERASER || (swap ? first : second) ? 2 : 0)
         | ((swap ? second : first) ? 4 : 0);
     float p = h < 0 ? e.getPressure(i) : e.getHistoricalPressure(i, h);
-    return pen(session, x, y, hover ? 0 : (float) Math.pow(Math.max(0, Math.min(1, p)), curve), tx,
-        ty, flags);
+    boolean sent = pen(session, x, y,
+        hover ? 0 : (float) Math.pow(Math.max(0, Math.min(1, p)), curve), tx, ty, flags);
+    if (sent) {
+      inContact = !hover;
+      lastX = x;
+      lastY = y;
+    }
+    return sent;
   }
 }

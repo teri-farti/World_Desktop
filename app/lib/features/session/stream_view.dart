@@ -189,6 +189,22 @@ int? scanCode(PhysicalKeyboardKey key) {
   return null;
 }
 
+/// Shared content rectangle for painting, annotations and native pen coordinates.
+Rect videoRect(Size source, Size size, String fit, double dpr) {
+  if (source.isEmpty || size.isEmpty || dpr <= 0) return Rect.zero;
+  final actual = switch (fit) {
+    '1:1' => source / dpr,
+    'Fill' =>
+      source *
+          (size.width / source.width > size.height / source.height
+              ? size.width / source.width
+              : size.height / source.height),
+    'Stretch' => size,
+    _ => applyBoxFit(BoxFit.contain, source, size).destination,
+  };
+  return Alignment.center.inscribe(actual, Offset.zero & size);
+}
+
 class StreamViewport extends StatefulWidget {
   const StreamViewport(this.app, this.live, {super.key});
   final Desktop app;
@@ -269,7 +285,7 @@ class _StreamState extends State<StreamViewport> {
       });
     }
     keys.clear();
-    if (input)
+    if (input && live.permissions['mouse'] == true)
       live.input({
         'Mouse': {'dx': 0, 'dy': 0, 'buttons': 0},
       });
@@ -336,21 +352,7 @@ class _StreamState extends State<StreamViewport> {
       live.profile['width'].toDouble(),
       live.profile['height'].toDouble(),
     );
-    final dest = fit == '1:1'
-        ? source / View.of(c).devicePixelRatio
-        : applyBoxFit(
-            {'Fill': BoxFit.cover, 'Stretch': BoxFit.fill}[fit] ??
-                BoxFit.contain,
-            source,
-            size,
-          ).destination;
-    final actual = fit == 'Fill'
-        ? source *
-              (size.width / source.width > size.height / source.height
-                  ? size.width / source.width
-                  : size.height / source.height)
-        : dest;
-    area = Alignment.center.inscribe(actual, Offset.zero & size);
+    area = videoRect(source, size, fit, View.of(c).devicePixelRatio);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) bounds();
     });
@@ -649,8 +651,7 @@ class _TrailPaint extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     for (final p in trail.points) {
-      final alpha = (1 - DateTime.now().difference(p.at).inMilliseconds / p.ttl)
-          .clamp(0.0, 1.0);
+      final alpha = (1 - (trail.elapsed - p.at) / p.ttl).clamp(0.0, 1.0);
       canvas.drawCircle(
         Offset(size.width * p.pos.dx, size.height * p.pos.dy),
         p.laser ? 8 : 4,

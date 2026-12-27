@@ -368,6 +368,44 @@ void main() {
     expect(live.hud.value['telemetry']['render_us'], 1320);
     live.dispose();
   });
+  test(
+    'pen content bounds match fitted, cropped, stretched and pixel views',
+    () {
+      const wide = Size(1920, 1080), square = Size(800, 800);
+      expect(
+        videoRect(wide, square, 'Fit', 2),
+        const Rect.fromLTWH(0, 175, 800, 450),
+      );
+      expect(videoRect(wide, square, 'Stretch', 2), Offset.zero & square);
+      expect(
+        videoRect(wide, square, '1:1', 2),
+        const Rect.fromLTWH(-80, 130, 960, 540),
+      );
+      final cropped = videoRect(wide, square, 'Fill', 2);
+      expect(cropped.center, const Offset(400, 400));
+      expect(cropped.left, lessThan(0));
+      expect(cropped.height, closeTo(800, 0.001));
+      expect(videoRect(square, wide, 'Fit', 1).left, closeTo(420, 0.001));
+    },
+  );
+  test('overlay retains one pointer and clears all timers on dispose', () {
+    final trail = Trail();
+    for (var i = 0; i < 250; i++) {
+      trail.add({
+        'Mark': {'x': .5, 'y': .2, 'ttl_ms': 300},
+      });
+    }
+    for (var i = 0; i < 5; i++) {
+      trail.add({
+        'Pointer': {'x': .1, 'y': .2},
+      });
+    }
+    expect(trail.points.length, 200);
+    expect(trail.points.where((pt) => pt.laser), hasLength(1));
+    trail.dispose();
+    expect(trail.timer, isNull);
+    expect(trail.points, isEmpty);
+  });
   testWidgets('active host, co-op and clipboard on small screens', (t) async {
     final d = Desktop()
       ..hosting = true
@@ -396,6 +434,8 @@ void main() {
     d.go(2);
     await t.pumpAndSettle();
     expect(find.text('Забрать управление'), findsOneWidget);
+    expect(find.text('Остановить все сеансы'), findsOneWidget);
+    expect(find.text('Отключить'), findsOneWidget);
     expect(find.text('Текст сеанса'), findsOneWidget);
     expect(find.text('P1'), findsOneWidget);
     expect(t.takeException(), isNull);

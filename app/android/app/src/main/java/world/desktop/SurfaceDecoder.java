@@ -52,14 +52,14 @@ public final class SurfaceDecoder implements AutoCloseable {
         format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
         format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16 * 1024 * 1024);
         decoder = MediaCodec.createDecoderByType(mime);
-        outputThread.start();
-        output = new Handler(outputThread.getLooper());
         try {
+            outputThread.start();
+            output = new Handler(outputThread.getLooper());
             decoder.configure(format, surface, null, 0);
             decoder.setOnFrameRenderedListener(this::onRendered, output);
             decoder.start();
         } catch (RuntimeException e) {
-            outputThread.quitSafely();
+            if (outputThread.isAlive()) outputThread.quitSafely();
             decoder.release();
             throw e;
         }

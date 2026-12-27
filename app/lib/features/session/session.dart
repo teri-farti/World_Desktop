@@ -11,7 +11,9 @@ import '../../core/ffi/generated/api.dart' as api;
 import '../../core/state/permissions.dart';
 
 class Trail extends ChangeNotifier {
-  final points = <({ui.Offset pos, DateTime at, int ttl, bool laser})>[];
+  final _clock = Stopwatch()..start();
+  int get elapsed => _clock.elapsedMilliseconds;
+  final points = <({ui.Offset pos, int at, int ttl, bool laser})>[];
   Timer? timer;
   void add(Json event) {
     final laser = event.containsKey('Pointer');
@@ -21,15 +23,13 @@ class Trail extends ChangeNotifier {
     if (points.length >= 200) points.removeAt(0);
     points.add((
       pos: ui.Offset(data['x'].toDouble(), data['y'].toDouble()),
-      at: DateTime.now(),
+      at: _clock.elapsedMilliseconds,
       ttl: laser ? 400 : (data['ttl_ms'] as int).clamp(1, 10000),
       laser: laser,
     ));
     notifyListeners();
     timer ??= Timer.periodic(const Duration(milliseconds: 32), (t) {
-      points.removeWhere(
-        (p) => DateTime.now().difference(p.at).inMilliseconds >= p.ttl,
-      );
+      points.removeWhere((p) => _clock.elapsedMilliseconds - p.at >= p.ttl);
       if (points.isEmpty) {
         t.cancel();
         timer = null;
@@ -41,6 +41,9 @@ class Trail extends ChangeNotifier {
   @override
   void dispose() {
     timer?.cancel();
+    timer = null;
+    _clock.stop();
+    points.clear();
     super.dispose();
   }
 }
@@ -98,6 +101,7 @@ class Live extends ChangeNotifier {
   // Keep the associated profile and ABR reading until the feedback arrives.
   final _submitted = <int, Json>{};
   Json? _confirmed;
+  int _lastConfirmed = -1;
   bool _idr = false;
   void requestIdr() => _idr = true;
 
@@ -134,9 +138,9 @@ class Live extends ChangeNotifier {
     final int? presented = event['presented'];
     if (presented != null) {
       final submitted = _submitted.remove(presented);
-      if (submitted != null &&
-          presented > (_confirmed?['telemetry']['frame'] ?? -1)) {
-        _confirmed = {...submitted, 'telemetry': telemetry};
+      if (submitted != null && presented > _lastConfirmed) {
+        _lastConfirmed = presented;
+        _confirmed = {...submitted, ...event};
       }
       return;
     }
@@ -181,12 +185,18 @@ class Live extends ChangeNotifier {
         slot != event['slot'] ||
         next['width'] != profile['width'] ||
         next['height'] != profile['height'];
-    if (control != event['control']) _epoch++;
+    if (control != event['control']) {
+      _epoch++;
+      _buttons = 0;
+    }
     texture = event['texture'];
     control = event['control'];
     slot = event['slot'];
     profile = next;
-    if (texture == null) {
+    if (texture != null) {
+      image?.dispose();
+      image = null;
+    } else {
       final bytes = await api.takeFrame(sessionId: id, frame: n);
       final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
       final desc = ui.ImageDescriptor.raw(
@@ -251,15 +261,21 @@ class Live extends ChangeNotifier {
   Future<void> _inputs = Future.value();
   int _pending = 0;
   int _epoch = 0;
+  int _buttons = 0;
   Future<void> input(Json event) {
     if (closed || !control) return Future.value();
     // FRB calls run on a worker pool. Keep key-up after key-down, even
     // if several pointers or a keyboard shortcut arrive in the same tick.
     final epoch = _epoch;
-    if (_pending >= 12 &&
-        event['Mouse'] != null &&
-        (event['Mouse']['dx'] != 0 || event['Mouse']['dy'] != 0))
-      return Future.value();
+    final mouse = event['Mouse'];
+    if (mouse != null) {
+      if (_pending >= 12 &&
+          mouse['buttons'] == _buttons &&
+          (mouse['dx'] != 0 || mouse['dy'] != 0)) {
+        return Future.value();
+      }
+      _buttons = mouse['buttons'];
+    }
     final json = jsonEncode(event);
     _pending++;
     return _inputs = _inputs.then((_) async {
