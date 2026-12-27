@@ -210,7 +210,8 @@ impl<L: Link> Peer<L> {
         })
     }
     pub async fn video(&mut self, unit: &wd_codec::AccessUnit) -> Result<(), Error> {
-        let mut frame = unit.sequence.to_be_bytes().to_vec();
+        let mut frame = Vec::with_capacity(9 + unit.data.len());
+        frame.extend_from_slice(&unit.sequence.to_be_bytes());
         frame.push(unit.keyframe as u8);
         frame.extend(&unit.data);
         let sealed = self.keys.media.send(&frame).map_err(|_| Unauthorized)?;
@@ -223,14 +224,21 @@ impl<L: Link> Peer<L> {
         let (Channel::Video, data) = self.link.receive().await.map_err(|_| Unavailable)? else {
             return Err(Unauthorized);
         };
-        let bytes = self.keys.media.receive(&data).map_err(|_| Unauthorized)?;
+        let mut bytes = self.keys.media.receive(&data).map_err(|_| Unauthorized)?;
         if bytes.len() < 10 {
             return Err(Unauthorized);
         }
+        let sequence = u64::from_be_bytes(bytes[..8].try_into().map_err(|_| Unauthorized)?);
+        let keyframe = match bytes[8] {
+            0 => false,
+            1 => true,
+            _ => return Err(Unauthorized),
+        };
+        bytes.drain(..9);
         Ok(wd_codec::AccessUnit {
-            sequence: u64::from_be_bytes(bytes[..8].try_into().unwrap()),
-            keyframe: bytes[8] != 0,
-            data: bytes[9..].to_vec(),
+            sequence,
+            keyframe,
+            data: bytes,
         })
     }
 }
@@ -274,7 +282,7 @@ impl<C: wd_capture::Capture<Surface = wd_capture::Pixels, Error = io::Error>> Pi
         };
         let decision = self.abr.update(&stats, network.2);
         stats.reason = decision.reason;
-        stats.bitrate_kbps = decision.kbps;
+        // The decision applies to the next unit. Report the profile used for this frame.
         self.codec.reconfigure(self.abr.profile())?;
         Ok((unit, stats, pts))
     }
@@ -678,6 +686,9 @@ mod tests {
             panic!()
         };
         assert_eq!(data, payload);
+        assert!(host.store_clipboard(id, true, vec![0; 8]).is_err());
+        host.store_clipboard(id, false, data).unwrap();
+        assert_eq!(host.clipboard(id, false, None).unwrap(), payload);
         client
             .send(&Message::Begin(
                 Upload::File {
@@ -705,12 +716,15 @@ mod tests {
             .accept(&server.keys, addr.ip(), Credential::Invite(next))
             .unwrap();
         host.control(other, true).unwrap();
+        assert!(host.clipboard(other, false, None).unwrap().is_empty());
         assert!(host.clipboard(id, false, None).is_err());
         assert_eq!(
             host.indicators().iter().filter(|i| i.controlling).count(),
             1
         );
-        host.terminate(other);
+        host.lost(other, Duration::ZERO);
+        assert!(host.lifetime(other).is_err());
+        assert!(host.resume(other, &server.keys).is_err());
         // Two clients may listen to the same seat. Only one can drive its mic.
         let mut join = |seat| {
             let code = host
@@ -742,13 +756,18 @@ mod tests {
         host.audio_policy(same, true, true, false).unwrap();
         assert!(!host.audio_state(same).unwrap().listening);
         assert!(host.audio_state(separate).unwrap().microphone);
-        for sid in [first, same, separate] {
+        for sid in [first, same] {
             host.terminate(sid);
         }
+        let mut active = host.lifetime(separate).unwrap();
+        let mut suspended = host.lifetime(id).unwrap();
+        let active_end = host.current(separate).unwrap().expires_unix_ms.unwrap();
         let end = host.current(id).unwrap().expires_unix_ms.unwrap();
         host.lost(id, Duration::from_secs(120));
         assert!(host.current(id).is_err());
-        host.watchdog(Instant::now(), end);
+        host.watchdog(Instant::now(), end.max(active_end));
+        assert!(active.changed().await.is_err());
+        assert!(suspended.changed().await.is_err());
         assert!(host.indicators().is_empty());
         assert!(host.resume(id, &server.keys).is_err());
         host.journal().verify(host.journal().head()).unwrap();
@@ -925,7 +944,7 @@ mod tests {
             fps: 60,
             codec: Codec::H264,
             max_kbps: 2000,
-            adaptive: false,
+            adaptive: true,
         };
         let codec = || Ffmpeg::new(Backend::Software, profile.clone(), Chroma::Yuv420).unwrap();
         let mut pipeline = Pipeline {
@@ -934,7 +953,13 @@ mod tests {
             abr: wd_net::Abr::new(profile.clone()).unwrap(),
         };
         pipeline.source.start(Target::Window(7)).unwrap();
-        let (unit, timing) = pipeline.next_unit((10000, 500, 0)).unwrap();
+        for _ in 0..2 {
+            pipeline.next_unit((10000, 500, 40)).unwrap();
+        }
+        let (unit, timing) = pipeline.next_unit((10000, 500, 40)).unwrap();
+        assert_eq!(timing.bitrate_kbps, profile.max_kbps);
+        assert_eq!(timing.reason, wd_protocol::AbrReason::PacketLoss);
+        assert_eq!(pipeline.abr.profile().max_kbps, 1600);
         host.send(&Message::Stats(
             timing.clone(),
             profile.clone(),

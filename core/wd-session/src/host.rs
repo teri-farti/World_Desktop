@@ -96,6 +96,8 @@ pub struct AudioState {
     pub local_mute: bool,
 }
 struct Live {
+    // Dropping the owner wakes the transport even during a blocked send.
+    lifetime: tokio::sync::watch::Sender<()>,
     sound: AudioState,
     session: Session,
     fp: Fingerprint,
@@ -293,6 +295,13 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
                 local_mute: l.sound.local_mute,
             })
             .collect()
+    }
+    pub fn session_count(&self) -> usize {
+        self.links.len()
+    }
+    pub fn lifetime(&self, id: SessionId) -> Result<tokio::sync::watch::Receiver<()>, Error> {
+        self.current(id)?;
+        Ok(self.links[&id].lifetime.subscribe())
     }
     pub fn audio_state(&self, id: SessionId) -> Result<AudioState, Error> {
         self.current(id)?;
@@ -578,6 +587,23 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
         image: bool,
         write: Option<Vec<u8>>,
     ) -> Result<Vec<u8>, Error> {
+        self.clipboard_data(id, image, write).map(<[u8]>::to_vec)
+    }
+    /// Receiving an upload only needs to move its allocation into the session.
+    pub fn store_clipboard(
+        &mut self,
+        id: SessionId,
+        image: bool,
+        bytes: Vec<u8>,
+    ) -> Result<(), Error> {
+        self.clipboard_data(id, image, Some(bytes)).map(|_| ())
+    }
+    fn clipboard_data(
+        &mut self,
+        id: SessionId,
+        image: bool,
+        write: Option<Vec<u8>>,
+    ) -> Result<&[u8], Error> {
         let p = &self.current(id)?.scope.permissions;
         if !self.links[&id].controlling
             || !transfer_allowed(
@@ -612,7 +638,7 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
         if let Some(bytes) = write {
             *slot = bytes
         }
-        Ok(slot.clone())
+        Ok(slot)
     }
     pub fn file(
         &mut self,
@@ -722,6 +748,7 @@ impl<B: GamepadBackend, J: LocalJournal> SessionManager for Host<B, J> {
             }
         }
         let live = Live {
+            lifetime: tokio::sync::watch::channel(()).0,
             sound: Default::default(),
             session: s,
             fp,
@@ -768,6 +795,11 @@ impl<B: GamepadBackend, J: LocalJournal> SessionManager for Host<B, J> {
         }
     }
     fn watchdog(&mut self, now: Instant, unix_ms: u64) {
+        for live in self.links.values_mut() {
+            if let Some(sink) = &mut live.injector {
+                sink.check_focus(&live.session.scope.target);
+            }
+        }
         self.invitations
             .unused
             .retain(|_, (_, end, t)| *end > unix_ms && *t > now);
@@ -787,7 +819,9 @@ impl<B: GamepadBackend, J: LocalJournal> SessionManager for Host<B, J> {
             if l.session.slot.is_some() {
                 self.pads.release(l.session.client)
             }
-            if self.journal.append(l.record(Event::Disconnected)).is_err() {
+            let record = l.record(Event::Disconnected);
+            drop(l);
+            if self.journal.append(record).is_err() {
                 self.failed = true;
                 self.stop_all();
             }

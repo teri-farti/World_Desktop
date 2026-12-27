@@ -92,6 +92,8 @@ pub trait InputGuard {
         event: Input,
     ) -> Result<(), Error>;
     fn reset(&mut self);
+    /// Also called while the client is idle and cannot send a release.
+    fn check_focus(&mut self, target: &Target);
 }
 pub fn blocked(tier: Tier, rights: &Permissions, action: SystemAction) -> bool {
     matches!(tier, Tier::GuestById | Tier::Friend)
@@ -279,6 +281,7 @@ impl Motion {
 #[derive(Default)]
 pub struct Guard {
     held: std::collections::HashSet<u16>,
+    pointer_held: bool,
 }
 impl Guard {
     pub fn check(&mut self, tier: Tier, p: &Permissions, event: &Input) -> Result<(), Error> {
@@ -353,9 +356,19 @@ impl Guard {
             }
             _ => false,
         };
-        allowed.then_some(()).ok_or(Error::Denied)
+        if !allowed {
+            return Err(Error::Denied);
+        }
+        match event {
+            Input::Mouse { buttons, .. } => self.pointer_held = *buttons != 0,
+            Input::Pen { hover, .. } => self.pointer_held = !hover,
+            Input::Stylus(p) => self.pointer_held = !p.hover || p.barrel,
+            _ => {}
+        }
+        Ok(())
     }
     pub fn release(&mut self) -> Vec<Input> {
+        self.pointer_held = false;
         let mut events: Vec<_> = self
             .held
             .drain()
@@ -378,6 +391,11 @@ pub struct Routed<S> {
     pub guard: Guard,
 }
 impl<S: SeatSink> InputGuard for Routed<S> {
+    fn check_focus(&mut self, target: &Target) {
+        if (self.guard.pointer_held || !self.guard.held.is_empty()) && !self.sink.focused(target) {
+            self.reset();
+        }
+    }
     fn inject_checked(
         &mut self,
         tier: Tier,
@@ -528,11 +546,15 @@ mod tests {
                 .unwrap();
         }
         route.sink.0 = false;
+        route.check_focus(&Target::Window(7));
+        route.check_focus(&Target::Window(7));
+        assert_eq!(route.sink.1, [key(true), button(1), key(false), button(0)]);
+        route.sink.1.clear();
         assert_eq!(
             route.inject_checked(Tier::GuestById, &Target::Window(7), &rights, button(2)),
             Err(Error::Denied)
         );
-        assert_eq!(route.sink.1, [key(true), button(1), key(false), button(0)]);
+        assert_eq!(route.sink.1, [button(0)]);
         assert!(blocked(
             Tier::OwnDevice,
             &Permissions {

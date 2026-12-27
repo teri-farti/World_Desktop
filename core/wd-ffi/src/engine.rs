@@ -77,9 +77,9 @@ pub fn start(path: String, pin: String) -> ResultOf<()> {
         thread::spawn(|| loop {
             thread::sleep(Duration::from_millis(100));
             if let Ok(true) = host(|h| {
-                let before = h.indicators().len();
+                let before = h.session_count();
                 h.watchdog(Instant::now(), wd_session::now_ms());
-                Ok(before != h.indicators().len())
+                Ok(before != h.session_count())
             }) {
                 changed()
             }
@@ -153,15 +153,17 @@ pub fn revoke_device(remote: DeviceId) -> ResultOf<()> {
     Ok(())
 }
 pub fn stop() {
+    // Serialize the cancellation boundary with creating a host listener.
+    // Even a poisoned manager must be taken out of service on shutdown.
+    let mut service = HOST.lock().unwrap_or_else(|e| e.into_inner());
     STOP.send_replace(());
     if let Ok(mut clients) = CLIENTS.lock() {
         clients.clear()
     }
-    if let Ok(mut service) = HOST.lock() {
-        if let Some(mut h) = service.take() {
-            h.stop_all()
-        }
+    if let Some(mut h) = service.take() {
+        h.stop_all()
     }
+    drop(service);
     if let Ok(mut marks) = MARKS.lock() {
         marks.clear();
     }
@@ -291,8 +293,7 @@ pub fn listen(
     expected: DeviceId,
     config: StreamConfig,
 ) -> ResultOf<String> {
-    let stop = STOP.subscribe();
-    host(|_| Ok(()))?;
+    let stop = host(|_| Ok(STOP.subscribe()))?;
     let addr: std::net::SocketAddr = addr.parse().map_err(error)?;
     let key = hex::encode(wd_crypto::random::<16>());
     let (tx, rx) = std::sync::mpsc::channel();
@@ -346,10 +347,17 @@ pub fn listen(
             changed();
             let mut network = NetworkStats::default();
             let grace = config.grace;
-            let (mut peer, link) = peer.with_audio().map_err(error)?;
-            let result = serve(id, &mut peer, link, config, || {
-                connection.as_ref().map(|c| network.sample(c))
-            })
+            let result = async {
+                let mut lifetime = host(|h| h.lifetime(id).map_err(error))?;
+                let (mut peer, link) = peer.with_audio().map_err(error)?;
+                tokio::select! {
+                    biased;
+                    _ = lifetime.changed() => Ok(()),
+                    result = serve(id, &mut peer, link, config, || {
+                        connection.as_ref().map(|c| network.sample(c))
+                    }) => result,
+                }
+            }
             .await;
             let _ = host(|h| {
                 if result.is_err() {
@@ -575,27 +583,16 @@ async fn serve(
         &mut network,
     );
     loop {
-        let next = {
-            let read = tokio::time::timeout(
-                Duration::from_secs(15),
-                peer.read_for_host(|u| host(|h| h.permit_upload(id, u).map_err(error)).is_ok()),
-            );
-            tokio::pin!(read);
-            loop {
-                tokio::select! {
-                    m=&mut read=>break Some(m.map_err(error)?.map_err(error)?),
-                    _=tokio::time::sleep(Duration::from_millis(100))=>if host(|h|h.current(id).map(|_|()).map_err(error)).is_err(){break None}
-                }
-            }
-        };
-        let Some(next) =
-            next.filter(|_| host(|h| h.current(id).map(|_| ()).map_err(error)).is_ok())
-        else {
-            let _ =
-                tokio::time::timeout(Duration::from_millis(250), peer.send(&Message::Disconnect))
-                    .await;
+        let next = tokio::time::timeout(
+            Duration::from_secs(15),
+            peer.read_for_host(|u| host(|h| h.permit_upload(id, u).map_err(error)).is_ok()),
+        )
+        .await
+        .map_err(error)?
+        .map_err(error)?;
+        if host(|h| h.current(id).map(|_| ()).map_err(error)).is_err() {
             return Ok(());
-        };
+        }
         let result = match next {
             Message::Disconnect => return Ok(()),
             Message::Input(event) => host(|h| h.input(id, event).map_err(error)),
@@ -624,15 +621,20 @@ async fn serve(
                 Ok(())
             }),
             Message::File { name, data, drag } => host(|h| {
+                h.permit_upload(
+                    id,
+                    &wd_session::Upload::File {
+                        name: name.clone(),
+                        drag,
+                    },
+                )
+                .map_err(error)?;
                 let parent = INBOX
                     .lock()
                     .map_err(error)?
                     .clone()
                     .ok_or("No file inbox")?;
                 let dir = parent.join(hex::encode(id.0));
-                if !h.current(id).map_err(error)?.scope.permissions.files {
-                    return Err("Files denied".into());
-                }
                 for p in [&parent, &dir] {
                     if !p.exists() {
                         std::fs::create_dir(p).map_err(error)?
@@ -651,11 +653,9 @@ async fn serve(
                 }
                 h.file(id, &dir, &name, &data, drag).map_err(error)
             }),
-            Message::Clipboard { image, data } => host(|h| {
-                h.clipboard(id, image, Some(data))
-                    .map(|_| ())
-                    .map_err(error)
-            }),
+            Message::Clipboard { image, data } => {
+                host(|h| h.store_clipboard(id, image, data).map_err(error))
+            }
             Message::Ping(n) => {
                 tokio::time::timeout(Duration::from_secs(5), peer.send(&Message::Pong(n)))
                     .await
