@@ -1,5 +1,5 @@
 #ifndef Version
-#define Version "1.1.0"
+#define Version "1.2.0"
 #endif
 [Setup]
 AppId=WorldDesktop
@@ -29,7 +29,8 @@ Name: "{autodesktop}\World Desktop"; Filename: "{app}\world_desktop.exe"; IconFi
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
-Name: "firewall"; Description: "Allow QUIC UDP 7777 from private LAN and outbound Wake-on-LAN UDP 9"
+Name: "download"; Description: "Download USB platform tools, virtual display, VB-CABLE and retired ViGEmBus packages (no driver installation)"
+Name: "firewall"; Description: "Allow TCP and QUIC UDP 7777 from private LAN and outbound Wake-on-LAN UDP 9"
 Name: "drivers"; Description: "Check IddCx, virtual audio and gamepad devices and offer signed installers"; Flags: unchecked
 Name: "service"; Description: "Install a separately supplied signed WorldDesktopHost service for boot and wake"; Flags: unchecked
 
@@ -40,10 +41,24 @@ Filename: "{cmd}"; Parameters: "/K """"{app}\wd-doctor.exe"""""; Description: "R
 [UninstallRun]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy RemoteSigned -File ""{app}\components.ps1"" -Remove"; Flags: runhidden waituntilterminated; RunOnceId: "WorldDesktopCleanup"
 
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\extras"
+
 [Code]
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Command: String;
+begin
+  if (CurUninstallStep = usUninstall) and
+     RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'WorldDesktop', Command) and
+     (Command = ExpandConstant('"{app}\world_desktop.exe"')) then
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'WorldDesktop');
+end;
+
 function Options(Param: String): String;
 begin
   Result := '';
+  if WizardIsTaskSelected('download') then Result := Result + ' -Download';
   if WizardIsTaskSelected('firewall') then Result := Result + ' -Firewall';
   if WizardIsTaskSelected('drivers') then Result := Result + ' -Drivers';
   if WizardIsTaskSelected('service') then Result := Result + ' -Service';
@@ -55,5 +70,5 @@ var
 begin
   Page := CreateOutputMsgPage(wpWelcome, 'Optional components', 'Review before enabling drivers',
     'ViGEmBus was retired and archived on 2 November 2023. World Desktop uses the replaceable GamepadBackend interface.' + #13#10#13#10 +
-    'Only install trusted vendor packages. Drivers and the pre-login service are supplied separately. Guest AppContainer profiles are created per seat.');
+    'Downloaded packages are in the extras folder. Review licenses before use. Driver installation is manual. No certificates are imported. Guest AppContainer profiles are created per seat.');
 end;

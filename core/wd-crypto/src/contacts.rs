@@ -1,8 +1,21 @@
 //! The local OS account owns this roster. A remote party cannot select its
-//! group. Persist an exact device + fingerprint, never a window or a grant.
+//! group. Persist an exact device + fingerprint, keeping opt-in monitor grants in separate vault records.
 use super::{DeviceId, Error, Fingerprint, Trust, Vault};
 use serde::{Deserialize, Serialize};
-use wd_protocol::{decode, encode, Tier};
+use wd_protocol::{decode, encode, Permissions, Tier};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedAccess {
+    pub device: DeviceId,
+    pub fingerprint: Fingerprint,
+    pub monitor: String,
+    pub address: std::net::SocketAddr,
+    pub permissions: Permissions,
+}
+
+fn access_name(id: DeviceId) -> String {
+    format!("own-access-v1-{}", hex::encode(id.0))
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Contact {
@@ -20,6 +33,36 @@ fn page(id: DeviceId) -> u8 {
 }
 
 impl<V: Vault> Trust<V> {
+    pub fn saved_access(&self, c: &Contact) -> Result<Option<SavedAccess>, Error> {
+        if c.tier != Tier::OwnDevice {
+            return Ok(None);
+        }
+        let Some(blob) = self.0.load(&access_name(c.device))? else {
+            return Ok(None);
+        };
+        let saved: Option<SavedAccess> = decode(&blob).map_err(|_| Error::Unavailable)?;
+        Ok(saved.filter(|a| a.device == c.device && a.fingerprint == c.fingerprint))
+    }
+
+    pub fn save_access(&mut self, id: DeviceId, access: Option<SavedAccess>) -> Result<(), Error> {
+        if let Some(a) = &access {
+            let c = self.contact(id)?.ok_or(Error::Untrusted)?;
+            if c.tier != Tier::OwnDevice
+                || id != a.device
+                || a.fingerprint != c.fingerprint
+                || a.monitor.trim().is_empty()
+                || a.address.port() < 1024
+            {
+                return Err(Error::Untrusted);
+            }
+        }
+        let data = encode(&access).map_err(|_| Error::Unavailable)?;
+        if data.len() > 2400 {
+            return Err(Error::Unavailable);
+        }
+        self.0.save(&access_name(id), &data)
+    }
+
     fn members(&self, n: u8) -> Result<Vec<Contact>, Error> {
         let Some(blob) = self.0.load(&name(n))? else {
             return Ok(Vec::new());
@@ -82,6 +125,12 @@ impl<V: Vault> Trust<V> {
             fingerprint,
         };
         let mut members = self.members(page(id))?;
+        if members
+            .iter()
+            .any(|p| p.device == id && p.tier == Tier::OwnDevice)
+        {
+            self.save_access(id, None)?;
+        }
         members.retain(|p| p.device != id);
         members.push(c.clone());
         self.save_members(page(id), &members)?;
@@ -90,6 +139,12 @@ impl<V: Vault> Trust<V> {
     pub fn forget(&mut self, id: DeviceId) -> Result<(), Error> {
         let mut members = self.members(page(id))?;
         let initial = members.len();
+        if members
+            .iter()
+            .any(|p| p.device == id && p.tier == Tier::OwnDevice)
+        {
+            self.save_access(id, None)?;
+        }
         members.retain(|p| p.device != id);
         if members.len() != initial {
             self.save_members(page(id), &members)?

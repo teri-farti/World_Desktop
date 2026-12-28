@@ -11,6 +11,7 @@ import '../ffi/generated/api.dart' as api;
 import '../../features/session/session.dart';
 import 'permissions.dart';
 import 'preferences.dart';
+import 'startup.dart';
 
 class Seat {
   Seat(this.display, this.id, this.name);
@@ -152,6 +153,41 @@ class Desktop extends Cubit<int> {
   List<String>? report;
   String hotkey = 'W';
   String? pinTarget;
+  bool launchOnLogin = false;
+  bool changingStartup = false;
+
+  Future<void> changeStartup(bool value) async {
+    changingStartup = true;
+    update();
+    try {
+      launchOnLogin = await startup(value);
+      if (launchOnLogin != value) throw 'Не удалось изменить автозапуск';
+    } finally {
+      changingStartup = false;
+      update();
+    }
+  }
+
+  Iterable<Json> get saved =>
+      contacts.where((c) => c['tier'] == 'OwnDevice' && c['access'] != null);
+
+  Future<void> startSaved(String id) async {
+    if (!hosting || isClosed) return;
+    final Json info = jsonDecode(
+      await api.listenSaved(deviceId: id, video: jsonEncode(video)),
+    );
+    if (!hosting || isClosed) return;
+    info['saved'] = id;
+    listeners[info['listener']] = info;
+    update();
+  }
+
+  Future<void> revokeSaved(String id) async {
+    await api.saveAccess(deviceId: id, address: '', scope: null);
+    policies.remove(id);
+    await reloadContacts();
+  }
+
   StreamSubscription<String>? events;
   final messages = StreamController<String>.broadcast();
   final reviews = StreamController<Json>.broadcast();
@@ -231,13 +267,43 @@ class Desktop extends Cubit<int> {
         onError: notify,
       );
       if (!Platform.isAndroid) {
+        if (Platform.isWindows) unawaited(run(portableExtras));
         await run(refresh);
         await run(() => setHotkey(hotkey));
+        await run(() async {
+          launchOnLogin = await startup();
+        });
+        if (!isClosed && saved.isNotEmpty && !hosting) await run(host);
       }
     } catch (e) {
       failure = e.toString();
     }
     update();
+  }
+
+  Future<void> portableExtras() async {
+    final path = File(Platform.resolvedExecutable).parent.path;
+    if (await File('$path/components.ps1').exists() ||
+        !await File('$path/download.ps1').exists() ||
+        await File('$path/extras/ready-v1').exists())
+      return;
+    final shell = Platform.environment['SystemRoot'];
+    if (shell == null) return;
+    final result = await Process.run(
+      '$shell/System32/WindowsPowerShell/v1.0/powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'RemoteSigned',
+        '-File',
+        '$path/download.ps1',
+      ],
+    );
+    if (result.exitCode != 0)
+      notify(
+        'Не все дополнительные пакеты загружены. Проверьте сеть и запустите download.ps1 из папки приложения.',
+      );
   }
 
   Future<void> reloadContacts() async {
@@ -483,6 +549,9 @@ class Desktop extends Cubit<int> {
     await api.startHost(auditPath: '${folder!.path}/sessions.wda', pin: pin);
     hosting = true;
     update();
+    for (final c in saved.toList()) {
+      await run(() => startSaved(c['device_id']));
+    }
     await refresh();
   }
 

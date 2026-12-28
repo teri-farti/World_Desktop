@@ -104,11 +104,27 @@ Future<void> permissions(
     return;
   }
   final policyKey = peer ?? tier;
+  final Json? saved = app.saved
+      .where((p) => p['device_id'] == peer)
+      .firstOrNull?['access'];
   final access = Access(
     tier,
-    app.policies[policyKey] ?? app.policies[tier] ?? observer,
+    app.policies[policyKey] ??
+        (saved?['permissions'] as Json?)?.cast<String, bool>() ??
+        app.policies[tier] ??
+        observer,
   );
-  Source? selected;
+  Source? selected = saved == null
+      ? null
+      : targets
+            .where(
+              (s) =>
+                  s.kind == 'Physical' &&
+                  s.name == 'Экран • ${saved['monitor']}',
+            )
+            .firstOrNull;
+  bool persistent = selected != null;
+  String address = saved?['address'] ?? '0.0.0.0:7777';
   bool automatic = peer != null && app.autoAccept.contains(peer);
   await showDialog(
     context: context,
@@ -131,13 +147,42 @@ Future<void> permissions(
                   'Область доступа',
                   {for (final s in targets) s: s.name},
                   selected,
-                  (s) => change(() => selected = s),
+                  (s) => change(() {
+                    selected = s;
+                    if (s.kind != 'Physical') persistent = false;
+                  }),
                 ),
                 if (selected != null) ...[
                   gap,
                   PermissionMatrix(access, selected!),
                   gap,
-                  if (!guest)
+                  if (tier == 'OwnDevice' && peer != null) ...[
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Всегда разрешать без PIN'),
+                      subtitle: Text(
+                        selected!.kind == 'Physical'
+                            ? 'Только это устройство по проверенному ключу. Хост откроет приём сейчас и при каждом запуске приложения.'
+                            : 'Для постоянного доступа выберите экран. Окна и временные столы доступны до остановки хоста.',
+                      ),
+                      value: persistent,
+                      onChanged: selected!.kind != 'Physical'
+                          ? null
+                          : (v) => change(() => persistent = v),
+                    ),
+                    if (persistent) ...[
+                      field(
+                        'Локальный IP:порт • TCP',
+                        address,
+                        (v) => address = v.trim(),
+                      ),
+                      const Text(
+                        '0.0.0.0 — все сетевые интерфейсы. На клиенте укажите IP этого ПК. Для каждого устройства нужен отдельный порт от 1024 до 65535.',
+                      ),
+                      gap,
+                    ],
+                  ],
+                  if (!guest && !persistent)
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text('Автоприём'),
@@ -174,11 +219,18 @@ Future<void> permissions(
     if (guest) {
       await api.setPinScope(scope: scope);
       app.pinTarget = selected!.name;
+    } else if (persistent && peer != null) {
+      await api.saveAccess(deviceId: peer, scope: scope, address: address);
+      app.autoAccept.remove(peer);
+      app.reopen.removeWhere((_, v) => v.peer == peer);
+      app.policies[peer] = flags;
+      await app.reloadContacts();
+      await app.startSaved(peer);
     } else {
       final devices = peer != null
           ? [peer]
           : app.contacts
-                .where((p) => p['tier'] == tier)
+                .where((p) => p['tier'] == tier && p['access'] == null)
                 .map((p) => p['device_id'] as String);
       for (final id in devices) {
         await api.authorizePeer(deviceId: id, scope: scope);
@@ -191,6 +243,7 @@ Future<void> permissions(
         }
       }
     }
+    if (saved != null && !persistent) await app.reloadContacts();
     app.policies[policyKey] = flags;
     app.update();
     app.notify('Права применены • ${selected!.name}');
@@ -208,9 +261,12 @@ class _ContactsState extends State<Contacts> {
   String group = 'OwnDevice';
   Desktop get app => widget.app;
   Future<void> add() async {
-    final id = await ask(context, 'Device ID');
-    if (id == null || !mounted) return;
-    final key = await ask(context, 'Публичный ключ');
+    final raw = await ask(context, 'Device ID или карточка wd://device');
+    if (raw == null || !mounted) return;
+    final card = readDevice(raw);
+    final id = card.id;
+    if (id == app.id) throw 'Введите ID другого устройства';
+    final key = card.key ?? await ask(context, 'Публичный ключ');
     if (key == null || !mounted) return;
     if (!await verify(context, app, id.toLowerCase(), key) || !mounted) return;
     final name = await ask(context, 'Имя контакта');
@@ -245,7 +301,26 @@ class _ContactsState extends State<Contacts> {
         target == null ? colors(context).onSurfaceVariant : null,
       ),
       [
-        SelectableText(id),
+        Row(
+          children: [
+            Expanded(child: SelectableText(id)),
+            qrButton('Device ID', id),
+          ],
+        ),
+        if (p['access'] != null) ...[
+          Text(
+            'Без PIN • ${p['access']['monitor']} • TCP ${p['access']['address']}',
+          ),
+          if (app.hosting && !app.listeners.values.any((v) => v['saved'] == id))
+            TextButton(
+              onPressed: () => app.run(() => app.startSaved(id)),
+              child: const Text('Повторить запуск приёма'),
+            ),
+          TextButton(
+            onPressed: () => app.run(() => app.revokeSaved(id)),
+            child: const Text('Отозвать постоянный доступ'),
+          ),
+        ],
         gap,
         chips([
           FilledButton.icon(
@@ -333,6 +408,10 @@ class _ContactsState extends State<Contacts> {
             label: const Text('Права группы'),
           ),
       ]),
+      if (!Platform.isAndroid && group == 'OwnDevice')
+        const Text(
+          'Запустите хост и выберите «Права» у своего устройства. Постоянный доступ настраивается отдельно для каждого экрана и устройства. Права группы его не изменяют.',
+        ),
       if (people.isEmpty)
         const Panel([
           Text(

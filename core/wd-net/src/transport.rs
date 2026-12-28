@@ -58,6 +58,17 @@ pub fn tcp(socket: tokio::net::TcpStream) -> io::Result<TcpLink> {
     let (rx, tx) = socket.into_split();
     Ok(Framed { rx, tx })
 }
+fn adb() -> Command {
+    #[cfg(windows)]
+    if let Some(exe) = std::env::current_exe()
+        .ok()
+        .and_then(|path| Some(path.parent()?.join("extras/platform-tools/adb.exe")))
+        .filter(|path| path.is_file())
+    {
+        return Command::new(exe);
+    }
+    Command::new("adb")
+}
 pub struct UsbReverse {
     port: String,
     pub listener: tokio::net::TcpListener,
@@ -66,7 +77,7 @@ impl UsbReverse {
     pub async fn bind(port: u16) -> io::Result<Self> {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
         let port = format!("tcp:{}", listener.local_addr()?.port());
-        if !Command::new("adb")
+        if !adb()
             .args(["reverse", "--no-rebind", &port, &port])
             .status()?
             .success()
@@ -78,9 +89,7 @@ impl UsbReverse {
 }
 impl Drop for UsbReverse {
     fn drop(&mut self) {
-        let _ = Command::new("adb")
-            .args(["reverse", "--remove", &self.port])
-            .status();
+        let _ = adb().args(["reverse", "--remove", &self.port]).status();
     }
 }
 pub fn quic_server(

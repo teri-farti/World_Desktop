@@ -5,6 +5,45 @@ if [ -n "${APPDIR:-}" ]; then
     export XDG_DATA_DIRS="$APPDIR/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 fi
 state=${XDG_STATE_HOME:-"$HOME/.local/state"}/world-desktop
+# AppImage lacks a package manager transaction. Offer the same dependencies
+# on apt desktops, with a visible package list and normal OS authentication.
+if [ -n "${APPDIR:-}" ] && [ -f "$base/packages.txt" ] &&
+   [ ! -f "$state/packages-v1" ] && command -v apt-cache >/dev/null; then
+    mkdir -p "$state"
+    missing=
+    while read -r pkg; do
+        case "$pkg" in ''|-*|*[!a-z0-9+.-]*) continue ;; esac
+        if [ "$(dpkg-query -W -f='${db:Status-Status}' "$pkg" 2>/dev/null || true)" != installed ]; then
+            missing="$missing $pkg"
+        fi
+    done < "$base/packages.txt"
+    # Use only packages with a candidate from the machine's configured repos.
+    if [ -n "$missing" ]; then
+        missing=$(LC_ALL=C apt-cache policy $missing 2>/dev/null |
+            awk '/^[^ ]/ {name=$1; sub(/:$/, "", name)} /Candidate:/ && $2 != "(none)" {print name}' | tr '\n' ' ')
+    fi
+    if [ -z "$missing" ]; then
+        touch "$state/packages-v1"
+    else
+        prompt="Install available World Desktop dependencies with apt?\n$missing"
+        consent=no
+        if command -v zenity >/dev/null; then
+            if zenity --question --title="World Desktop" --width=540 --text="$prompt"; then consent=yes; fi
+        elif command -v xmessage >/dev/null; then
+            if xmessage -center -buttons Install:0,Skip:1 "$prompt"; then consent=yes; fi
+        elif [ -t 0 ]; then
+            printf '%b [y/N] ' "$prompt"
+            read -r answer || answer=n
+            if [ "$answer" = y ]; then consent=yes; fi
+        fi
+        if [ "$consent" = yes ] && command -v pkexec >/dev/null &&
+           pkexec /usr/bin/apt-get --no-remove install -y $missing; then
+            touch "$state/packages-v1"
+        else
+            echo "Optional setup: sudo apt install $missing" >&2
+        fi
+    fi
+fi
 if [ ! -f "$state/doctor-v1" ]; then
     mkdir -p "$state"
     if command -v zenity >/dev/null; then
@@ -12,7 +51,7 @@ if [ ! -f "$state/doctor-v1" ]; then
             touch "$state/doctor-v1"
         fi
     else
-        "$base/wd-doctor" && touch "$state/doctor-v1"
+        "$base/wd-doctor" && touch "$state/doctor-v1" || true
     fi
 fi
 exec "$base/world_desktop" "$@"

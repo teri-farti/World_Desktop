@@ -180,9 +180,10 @@ jobs:
           done
           (cd dist && sha256sum * > ../SHA256SUMS)
           mv SHA256SUMS dist/
+          awk '/^---$/ {exit} {print}' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
           if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --draft --verify-tag --title "World Desktop $tag" --notes-file CHANGELOG.md
+            gh release create "$tag" --draft --verify-tag --title "World Desktop $tag" --notes-file "$RUNNER_TEMP/notes.md"
           fi
           gh release view "$tag" --json isDraft --jq .isDraft | grep -x true
           gh release upload "$tag" --clobber dist/*
-          gh release edit "$tag" --title "World Desktop $tag" --notes-file CHANGELOG.md --draft=false --latest
+          gh release edit "$tag" --title "World Desktop $tag" --notes-file "$RUNNER_TEMP/notes.md" --draft=false --latest

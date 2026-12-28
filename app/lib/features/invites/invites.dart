@@ -192,6 +192,7 @@ class _InvitesState extends State<Invites> {
                   Row(
                     children: [
                       Expanded(child: SelectableText(t.compact)),
+                      qrButton('Код приглашения', t.compact),
                       copy(t.compact),
                     ],
                   ),

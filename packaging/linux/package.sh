@@ -51,19 +51,26 @@ Description: World Desktop host and client
 EOF
 deps=$(cd "$work" && dpkg-shlibdeps -O -l"$pkg/opt/world-desktop/lib" -xworld-desktop \
     "$1/world_desktop" "$1/wd-doctor" "$1/lib/libwd_ffi.so" --ignore-missing-info)
+runtime="ffmpeg zenity udev kmod passwd libsecret-tools pipewire-bin pulseaudio-utils dbus-daemon gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-pipewire python3-xlib xwayland grim adb"
+optional="pipewire-pulse wireplumber sway weston gamescope gnome-keyring mesa-va-drivers vainfo"
 cat > "$pkg/DEBIAN/control" <<EOF
 Package: world-desktop
 Version: $version
 Architecture: $arch
 Maintainer: World Desktop <build@localhost>
-Depends: ${deps#shlibs:Depends=}, ffmpeg, zenity, udev, kmod, passwd, libsecret-tools, pipewire-bin, pulseaudio-utils
-Recommends: python3-xlib, grim, xwayland, weston, gstreamer1.0-tools, gstreamer1.0-plugins-good, pipewire-pulse, wireplumber
+Depends: ${deps#shlibs:Depends=}, ${runtime// /, }
+Recommends: ${optional// /, }
 Description: World Desktop host and client
 EOF
 dpkg-deb --root-owner-group --build "$pkg" "$out/world-desktop-${version}-$arch.deb"
 
 mkdir -p "$app/usr"
 cp -a "$pkg/opt/world-desktop" "$app/usr/bin"
+# Reuse the runner's actual library package names for this architecture.
+{
+    printf '%s\n' ${runtime} ${optional}
+    echo "${deps#shlibs:Depends=}" | tr ',' '\n' | awk '{print $1}'
+} | sort -u > "$app/usr/bin/packages.txt"
 ln -s launch "$app/usr/bin/world-desktop"
 cp world-desktop.desktop "$icon" "$app/"
 cp "$icon" "$app/.DirIcon"

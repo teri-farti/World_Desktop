@@ -141,7 +141,14 @@ struct PendingFrame {
 }
 type FrameSlot = Arc<Mutex<Option<PendingFrame>>>;
 static CLIENTS: LazyLock<Mutex<HashMap<SessionId, Client>>> = LazyLock::new(Default::default);
+static SAVED: LazyLock<Mutex<HashMap<DeviceId, tokio::sync::watch::Sender<()>>>> =
+    LazyLock::new(Default::default);
+pub fn cancel_saved(id: DeviceId) -> ResultOf<()> {
+    SAVED.lock().map_err(error)?.remove(&id);
+    Ok(())
+}
 pub fn revoke_device(remote: DeviceId) -> ResultOf<()> {
+    cancel_saved(remote)?;
     CLIENTS
         .lock()
         .map_err(error)?
@@ -157,6 +164,9 @@ pub fn stop() {
     // Even a poisoned manager must be taken out of service on shutdown.
     let mut service = HOST.lock().unwrap_or_else(|e| e.into_inner());
     STOP.send_replace(());
+    if let Ok(mut active) = SAVED.lock() {
+        active.clear();
+    }
     if let Ok(mut clients) = CLIENTS.lock() {
         clients.clear()
     }
@@ -240,6 +250,7 @@ fn take_marks(id: SessionId) -> ResultOf<Vec<Spectator>> {
         })
         .collect())
 }
+#[derive(Clone)]
 pub struct StreamConfig {
     pub grace: Duration,
     pub profile: VideoProfile,
@@ -292,8 +303,20 @@ pub fn listen(
     transport: String,
     expected: DeviceId,
     config: StreamConfig,
+    access: Option<wd_crypto::SavedAccess>,
 ) -> ResultOf<String> {
     let stop = host(|_| Ok(STOP.subscribe()))?;
+    let cancel = if access.is_some() {
+        let (sender, receiver) = tokio::sync::watch::channel(());
+        let mut active = SAVED.lock().map_err(error)?;
+        if active.get(&expected).is_some_and(|tx| !tx.is_closed()) {
+            return Err("Listener already running".into());
+        }
+        active.insert(expected, sender);
+        Some(receiver)
+    } else {
+        None
+    };
     let addr: std::net::SocketAddr = addr.parse().map_err(error)?;
     let key = hex::encode(wd_crypto::random::<16>());
     let (tx, rx) = std::sync::mpsc::channel();
@@ -304,74 +327,28 @@ pub fn listen(
             if tx.send(Ok(info.to_string())).is_err() {
                 return Ok(());
             }
-            let (socket, remote) =
-                tokio::time::timeout(Duration::from_secs(120), listener.accept())
-                    .await
-                    .map_err(error)?
-                    .map_err(error)?;
-            let connection = socket.connection();
-            let mut peer = wd_session::connect(
-                socket,
-                identity()?,
+            let session = Incoming {
+                listener: &listener,
+                key: &key,
                 expected,
-                false,
-                &Trust(SystemVault),
-                |k| review(expected, k),
-            )
-            .await
-            .map_err(error)?;
-            let msg = tokio::time::timeout(Duration::from_secs(10), peer.read())
-                .await
-                .map_err(error)?
-                .map_err(error)?;
-            let id = host(|h| {
-                let trust = Trust(SystemVault);
-                if stop.has_changed().unwrap_or(true)
-                    || trust.pinned(expected).map_err(error)? != Some(peer.keys.fingerprint())
-                {
-                    return Err("Pin changed".into());
-                }
-                let ip = remote.ip();
-                match msg {
-                    Message::Pin(pin) => {
-                        h.accept(&peer.keys, ip, Credential::Pin(&Zeroizing::new(pin)))
+                config,
+                stop: &stop,
+                access: access.as_ref(),
+                cancel: cancel.as_ref(),
+            };
+            if let Some(mut cancelled) = cancel.clone() {
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = cancelled.changed() => return Ok(()),
+                        result = session.receive() => {
+                            if let Err(e) = result { emit(json!({"listener":key,"error":e})) }
+                        }
                     }
-                    Message::Invite(code) => h.accept(&peer.keys, ip, Credential::Invite(code)),
-                    Message::Paired => h.accept(&peer.keys, ip, Credential::Paired),
-                    Message::Resume(id) => h.resume(id, &peer.keys).map(|_| id),
-                    _ => return Err("Authentication denied".into()),
-                }
-                .map_err(error)
-            })?;
-            emit(json!({"accepted":key}));
-            changed();
-            let mut network = NetworkStats::default();
-            let grace = config.grace;
-            let result = async {
-                let mut lifetime = host(|h| h.lifetime(id).map_err(error))?;
-                let (mut peer, link) = peer.with_audio().map_err(error)?;
-                tokio::select! {
-                    biased;
-                    _ = lifetime.changed() => Ok(()),
-                    result = serve(id, &mut peer, link, config, || {
-                        connection.as_ref().map(|c| network.sample(c))
-                    }) => result,
+                    tokio::time::sleep(Duration::from_millis(150)).await;
                 }
             }
-            .await;
-            let _ = host(|h| {
-                if result.is_err() {
-                    h.lost(id, grace)
-                } else {
-                    h.terminate(id)
-                }
-                Ok(())
-            });
-            if let Ok(mut marks) = MARKS.lock() {
-                marks.remove(&id);
-            }
-            changed();
-            result
+            session.receive().await
         };
         let result = runtime().and_then(|rt| rt.block_on(until_stopped(stop.clone(), run)));
         if let Err(e) = result {
@@ -383,6 +360,143 @@ pub fn listen(
         emit(json!({"listener_done":key}));
     });
     rx.recv_timeout(Duration::from_secs(10)).map_err(error)?
+}
+pub fn monitors() -> ResultOf<Vec<(u64, String)>> {
+    let mut sources: serde_json::Value = serde_json::from_str(&list_sources()?).map_err(error)?;
+    serde_json::from_value(sources["monitors"].take()).map_err(error)
+}
+
+pub fn unique_monitor(sources: &[(u64, String)], name: &str) -> ResultOf<u64> {
+    let mut matches = sources
+        .iter()
+        .filter(|(_, n)| n == name && !name.trim().is_empty());
+    let id = matches.next().ok_or("Saved screen unavailable")?.0;
+    if matches.next().is_some() {
+        return Err("Ambiguous screen name".into());
+    }
+    Ok(id)
+}
+
+#[test]
+fn resolve_only_an_unambiguous_monitor() {
+    let screens = [
+        (7, "screen".into()),
+        (9, "other".into()),
+        (13, "other".into()),
+        (15, "".into()),
+    ];
+    assert_eq!(unique_monitor(&screens, "screen"), Ok(7));
+    for name in ["missing", "other", ""] {
+        assert!(unique_monitor(&screens, name).is_err());
+    }
+}
+
+struct Incoming<'a> {
+    listener: &'a Listener,
+    key: &'a str,
+    expected: DeviceId,
+    config: StreamConfig,
+    stop: &'a tokio::sync::watch::Receiver<()>,
+    access: Option<&'a wd_crypto::SavedAccess>,
+    cancel: Option<&'a tokio::sync::watch::Receiver<()>>,
+}
+impl Incoming<'_> {
+    async fn receive(&self) -> ResultOf<()> {
+        let expected = self.expected;
+        let key = self.key;
+        let config = self.config.clone();
+        let (socket, remote) = if self.access.is_some() {
+            self.listener.accept().await.map_err(error)?
+        } else {
+            tokio::time::timeout(Duration::from_secs(120), self.listener.accept())
+                .await
+                .map_err(error)?
+                .map_err(error)?
+        };
+        let connection = socket.connection();
+        let mut peer = wd_session::connect(
+            socket,
+            identity()?,
+            expected,
+            false,
+            &Trust(SystemVault),
+            |k| review(expected, k),
+        )
+        .await
+        .map_err(error)?;
+        let msg = tokio::time::timeout(Duration::from_secs(10), peer.read())
+            .await
+            .map_err(error)?
+            .map_err(error)?;
+        let grant = if let Some(saved) = self.access {
+            if !matches!(msg, Message::Paired) || saved.fingerprint != peer.keys.fingerprint() {
+                return Err("Paired device required".into());
+            }
+            let monitor = unique_monitor(&monitors()?, &saved.monitor)?;
+            Some(Scope {
+                target: Target::Physical(monitor),
+                permissions: saved.permissions.clone(),
+            })
+        } else {
+            None
+        };
+        let id = host(|h| {
+            let trust = Trust(SystemVault);
+            if self.stop.has_changed().unwrap_or(true)
+                || self
+                    .cancel
+                    .is_some_and(|rx| rx.has_changed().unwrap_or(true))
+                || trust.pinned(expected).map_err(error)? != Some(peer.keys.fingerprint())
+            {
+                return Err("Pin changed".into());
+            }
+            if let Some(scope) = grant {
+                h.allow(expected, peer.keys.fingerprint(), Tier::OwnDevice, scope);
+            }
+            let ip = remote.ip();
+            match msg {
+                Message::Pin(pin) => {
+                    h.accept(&peer.keys, ip, Credential::Pin(&Zeroizing::new(pin)))
+                }
+                Message::Invite(code) => h.accept(&peer.keys, ip, Credential::Invite(code)),
+                Message::Paired => h.accept(&peer.keys, ip, Credential::Paired),
+                Message::Resume(id) => h.resume(id, &peer.keys).map(|_| id),
+                _ => return Err("Authentication denied".into()),
+            }
+            .map_err(error)
+        })?;
+        if self.access.is_none() {
+            emit(json!({"accepted":key}));
+        }
+        changed();
+        let mut network = NetworkStats::default();
+        let grace = config.grace;
+        let result = async {
+            let mut lifetime = host(|h| h.lifetime(id).map_err(error))?;
+            let (mut peer, link) = peer.with_audio().map_err(error)?;
+            tokio::select! {
+                biased;
+                _ = lifetime.changed() => Ok(()),
+                result = serve(id, &mut peer, link, config, || {
+                    connection.as_ref().map(|c| network.sample(c))
+                }) => result,
+            }
+        }
+        .await;
+        let _ = host(|h| {
+            if result.is_err() {
+                h.lost(id, grace)
+            } else {
+                h.terminate(id)
+            }
+            Ok(())
+        });
+        if let Ok(mut marks) = MARKS.lock() {
+            marks.remove(&id);
+        }
+        changed();
+        result
+    }
 }
 #[cfg(any(windows, target_os = "linux"))]
 fn capture(
@@ -970,7 +1084,10 @@ pub fn list_sources() -> ResultOf<String> {
     let sources: Vec<_> = nodes
         .unwrap_or_default()
         .into_iter()
-        .filter(|v| v["info"]["props"]["media.class"] == "Video/Source")
+        .filter(|v| {
+            v["info"]["props"]["media.class"] == "Video/Source"
+                && v["info"]["props"]["node.name"].is_string()
+        })
         .map(|v| json!([v["id"], v["info"]["props"]["node.name"]]))
         .collect();
     Ok(json!({"monitors":sources,"outputs":outputs}).to_string())

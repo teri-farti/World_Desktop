@@ -53,6 +53,9 @@ def windows_bundle(bundle, release):
         raise RuntimeError("Set WD_FFMPEG to a standalone executable, not a package manager shim")
     run(ffmpeg, "-hide_banner", "-version", cwd=bundle)
     shutil.copy2(release / "wd-doctor.exe", bundle)
+    shutil.copy2(ROOT / "packaging/windows/download.ps1", bundle)
+    if (bundle / "extras").exists():
+        raise RuntimeError("Use a clean release directory without runtime downloads")
     for required in ("vcruntime140.dll", "msvcp140.dll", "vcruntime140_1.dll",
                      "flutter_windows.dll", "wd_ffi.dll", "ffmpeg.exe", "data/app.so"):
         if not (bundle / required).is_file():

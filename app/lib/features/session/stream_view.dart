@@ -641,6 +641,7 @@ class _StreamState extends State<StreamViewport> {
                     ),
                   ),
               ],
+              qrButton('Session ID', live.id),
               copy(live.id),
               IconButton(
                 tooltip: 'Отключиться',

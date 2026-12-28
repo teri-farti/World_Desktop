@@ -9,17 +9,42 @@
 ![Windows 10/11](https://img.shields.io/badge/Windows%2010%2F11-0078D6?style=flat&logo=windows&logoColor=white)
 ![Linux](https://img.shields.io/badge/Linux-333333?style=flat&logo=linux&logoColor=white)
 ![Android](https://img.shields.io/badge/Android-3DDC84?style=flat&logo=android&logoColor=white)
-[![Release v1.1.0](https://img.shields.io/badge/Release%20v1.1.0-brightgreen?style=flat)](https://github.com/teri-farti/World_Desktop/releases/tag/v1.1.0)
+[![Release v1.2.0](https://img.shields.io/badge/Release%20v1.2.0-brightgreen?style=flat)](https://github.com/teri-farti/World_Desktop/releases/tag/v1.2.0)
 
 Cross-platform, ultra-low-latency remote desktop, game/application streaming, **Virtual Couch Co-op**, **Second Monitor / Graphics Tablet**, and isolated **Multi-Seat Virtual Workspaces** for **Windows**, **Linux**, and **Android**. Built with a high-performance **Rust** core, a **Zero-Knowledge** signaling server, and a **Flutter** UI.
 
 ---
 
-**[Download World Desktop v1.1.0](https://github.com/teri-farti/World_Desktop/releases/tag/v1.1.0)** · [What's new](CHANGELOG.md)
+**[Download World Desktop v1.2.0](https://github.com/teri-farti/World_Desktop/releases/tag/v1.2.0)** · [What's new](CHANGELOG.md)
 
 Rust implements authenticated peer connections, encrypted signaling, local audit, media and input adapters. The [Flutter application](app/README.md) connects to wd-ffi and includes Android, Windows and Linux runners. The feature list below describes the product roadmap. Read the [runtime guide and current limits](docs/RUNTIME.md) before testing with other people. [Audio setup](docs/AUDIO.md) covers device requirements, permissions and the v2 protocol. End-to-end latency and device compatibility need hardware validation.
 
 [Architecture](docs/ARCHITECTURE.md) · [Security model](docs/SECURITY_MODEL.md) · [Permissions](docs/PERMISSIONS_MATRIX.md)
+
+## Start here · Быстрый старт
+
+| Platform | Download and setup |
+| --- | --- |
+| Windows x64 | [Setup](https://github.com/teri-farti/World_Desktop/releases/download/v1.2.0/WorldDesktop-1.2.0-windows-x64-setup.exe) or [portable ZIP](https://github.com/teri-farti/World_Desktop/releases/download/v1.2.0/WorldDesktop-1.2.0-windows-x64-portable.zip). Extract the entire ZIP into a writable folder. Both builds include FFmpeg and the Visual C++ runtime. |
+| Linux | Ubuntu 24.04 [amd64](https://github.com/teri-farti/World_Desktop/releases/download/v1.2.0/world-desktop-1.2.0-amd64.deb) or [arm64](https://github.com/teri-farti/World_Desktop/releases/download/v1.2.0/world-desktop-1.2.0-arm64.deb). Run `sudo apt install ./world-desktop-1.2.0-$(dpkg --print-architecture).deb`. [AppImages](https://github.com/teri-farti/World_Desktop/releases/tag/v1.2.0) offer dependency setup on apt desktops with polkit. |
+| Android 11+ client | [ARM64 APK](https://github.com/teri-farti/World_Desktop/releases/download/v1.2.0/WorldDesktop-1.2.0-android-arm64-v8a.apk) or [ARMv7 APK](https://github.com/teri-farti/World_Desktop/releases/download/v1.2.0/WorldDesktop-1.2.0-android-armeabi-v7a.apk). Native libraries are included. |
+
+### Свои устройства без PIN
+
+1. На обоих устройствах откройте **Подключение → Ключ и отпечаток → Добавить в контакты**. Сканируйте QR внешней камерой или скопируйте карточку. В **Контакты → Мои устройства → Добавить** вставьте карточку другого устройства либо введите его ID и публичный ключ. Независимо сверьте отпечатки перед подтверждением.
+2. На ПК запустите хост. В **Контакты → Мои устройства → Права** выберите экран, настройте разрешения и включите **Всегда разрешать без PIN**. Нажмите **Применить**. Для каждого устройства выберите отдельный TCP-порт. Адрес `0.0.0.0:7777` означает приём на всех интерфейсах. Для ограничения выберите конкретный локальный IP.
+3. На клиенте выберите контакт, TCP и **Доверенное устройство**. Введите доступный адрес ПК, например `192.168.1.20:7777`. Нажмите **Подключиться**. Сеанс начинается с наблюдения. Для подключения по локальной сети разрешите выбранный порт в брандмауэре. Мастер Windows предлагает TCP и UDP 7777 только для локальной подсети частной сети.
+4. Чтобы ПК был доступен после перезагрузки, включите **Настройки → Запускать при входе в систему**. Приложение начнёт принимать подключения после входа пользователя, когда доступно хранилище ключей. ПК должен быть включён, а приложение открыто. На Linux используйте один способ автозапуска, без дублирующей службы systemd.
+
+**Отозвать доступ** можно в карточке контакта. Это закроет приём и текущий сеанс. Смена ключа, группы или удаление контакта также сбрасывает допуск. **Остановить все сеансы** действует до следующего запуска хоста. Имя экрана должно оставаться уникальным. После изменения конфигурации мониторов проверьте выбор заново. Для окон, временных столов, PIN и приглашений разрешения остаются временными.
+
+### QR codes and downloads
+
+The QR button shares the exact field value. Device cards carry a Device ID and public key. PIN codes appear only after you reveal the digits. Keep PIN, invite and session codes private. QR generation runs locally. Use an external scanner and paste the result into the matching field.
+
+Windows Setup downloads optional packages by default. Portable builds start the same download in the background on first launch. The [downloader](packaging/windows/download.ps1) checks pinned SHA-256 values for [Android platform tools](https://developer.android.com/tools/releases/platform-tools), [virtual display](https://github.com/MolotovCherry/virtual-display-rs/releases/tag/v0.3.1), [VB-CABLE](https://vb-audio.com/Cable/) and [retired ViGEmBus](https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0). Find them under `extras` beside the executable. USB uses the downloaded adb. To retry, run `download.ps1` from that directory's parent with write access.
+
+Review driver signatures and licenses before installation. No driver installer or certificate import runs automatically. Hardware-specific GPU drivers, permissions, [display CLI and DS4 DLL](drivers/windows-vdd/README.md), [audio endpoints](docs/AUDIO.md) and Linux session services may require local configuration. Run **Диагностика** to check this machine.
 
 ## Screenshots
 

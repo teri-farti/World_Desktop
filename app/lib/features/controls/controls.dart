@@ -322,6 +322,8 @@ class _ControlsState extends State<Controls> {
                   }),
                   child: const Text('JSON'),
                 ),
+                if (utf8.encode(jsonEncode(items)).length <= 2200)
+                  qrButton('Раскладка', jsonEncode(items)),
                 copy(jsonEncode(items)),
               ]),
             ),

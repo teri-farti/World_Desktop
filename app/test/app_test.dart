@@ -9,6 +9,7 @@ import 'package:world_desktop/features/session/exchange.dart';
 import 'package:world_desktop/features/session/stream_view.dart';
 import 'package:world_desktop/features/audit_log/audit_log.dart';
 import 'package:world_desktop/main.dart';
+import 'package:world_desktop/core/state/startup.dart';
 import 'package:world_desktop/core/ffi/engine.dart' show linuxDataHome;
 import 'package:world_desktop/core/theme/theme.dart';
 import 'package:world_desktop/features/auth/auth.dart';
@@ -35,6 +36,57 @@ class _TriggerSession extends Live {
 }
 
 void main() {
+  test(
+    'device cards contain only public identity and reject malformed input',
+    () {
+      final id = 'ab' * 32, key = '01' * 32;
+      expect(readDevice(deviceCard(id, key)), (id: id, key: key));
+      expect(readDevice(id.toUpperCase()).key, isNull);
+      expect(() => readDevice('wd://device?id=$id'), throwsFormatException);
+      expect(
+        () => readDevice(deviceCard(id, 'zz' * 32)),
+        throwsFormatException,
+      );
+      expect(() => readDevice('wd://invite/$id'), throwsFormatException);
+    },
+  );
+
+  test(
+    'startup entry quotes paths, escapes fields and rejects extra lines',
+    () {
+      expect(
+        startupEntry('/tmp/My 100% App'),
+        contains('Exec="/tmp/My 100%% App"'),
+      );
+      expect(() => startupEntry('relative'), throwsFormatException);
+      expect(() => startupEntry('/tmp/bad\nExec=other'), throwsFormatException);
+    },
+  );
+
+  testWidgets('PIN QR requires reveal and shows exact digits', (t) async {
+    final app = Desktop()
+      ..hosting = true
+      ..pin = '00123456'
+      ..identity = {
+        'id': 'ab' * 32,
+        'public_key': '12' * 32,
+        'fingerprint': 'cd' * 32,
+      };
+    addTearDown(t.view.reset);
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(360, 780);
+    await t.pumpWidget(WorldDesktop(controller: app));
+    await t.pumpAndSettle();
+    expect(find.byTooltip('QR • PIN'), findsNothing);
+    await t.tap(find.byIcon(Icons.visibility));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('QR • PIN'));
+    await t.pumpAndSettle();
+    expect(t.widget<Qr>(find.byType(Qr)).data, '00123456');
+    expect(t.takeException(), isNull);
+    app.identity = null;
+  });
+
   testWidgets('left and right triggers use independent axes and release', (
     t,
   ) async {

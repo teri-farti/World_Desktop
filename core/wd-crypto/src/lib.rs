@@ -2,7 +2,7 @@
 use std::time::Duration;
 use wd_protocol::{BlindEnvelope, DeviceId, Fingerprint, RouteToken, Signal};
 mod contacts;
-pub use contacts::Contact;
+pub use contacts::{Contact, SavedAccess};
 mod noise;
 mod pin;
 mod vault;
@@ -65,6 +65,49 @@ mod tests {
             self.0.insert(k.into(), v.into());
             Ok(())
         }
+    }
+    #[test]
+    fn only_pinned_own_devices_keep_access_across_restarts() {
+        use wd_protocol::Tier;
+        let mut trust = Trust(Memory::default());
+        let d = Identity::generate();
+        let id = d.id;
+        let fp = fingerprint(&d.public());
+        let access = SavedAccess {
+            device: id,
+            fingerprint: fp,
+            monitor: "panel".into(),
+            address: "127.0.0.1:7777".parse().unwrap(),
+            permissions: Default::default(),
+        };
+        assert_eq!(
+            trust.save_access(id, Some(access.clone())),
+            Err(Error::Untrusted)
+        );
+        trust.approve(id, None, d.public()).unwrap();
+        trust.remember(id, "phone".into(), Tier::Friend).unwrap();
+        assert_eq!(
+            trust.save_access(id, Some(access.clone())),
+            Err(Error::Untrusted)
+        );
+        let own = trust.remember(id, "phone".into(), Tier::OwnDevice).unwrap();
+        trust.save_access(id, Some(access.clone())).unwrap();
+        let mut trust = Trust(trust.0);
+        assert_eq!(trust.saved_access(&own).unwrap(), Some(access.clone()));
+        trust
+            .remember(id, "phone".into(), Tier::CloseFriend)
+            .unwrap();
+        trust.remember(id, "phone".into(), Tier::OwnDevice).unwrap();
+        assert_eq!(trust.saved_access(&own).unwrap(), None);
+        trust.save_access(id, Some(access.clone())).unwrap();
+        trust.forget(id).unwrap();
+        assert_eq!(trust.saved_access(&own).unwrap(), None);
+        trust.remember(id, "phone".into(), Tier::OwnDevice).unwrap();
+        trust.save_access(id, Some(access)).unwrap();
+        trust
+            .approve(id, Some(fp), Identity::generate().public())
+            .unwrap();
+        assert_eq!(trust.saved_access(&own).unwrap(), None);
     }
     fn pair(a: &Identity, b: &Identity) -> (Verified, Verified) {
         let mut x = Exchange::new(a.id, b.id, true).unwrap();

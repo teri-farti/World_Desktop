@@ -1,10 +1,11 @@
-param([switch]$Firewall, [switch]$Drivers, [switch]$Service, [switch]$Remove)
+param([switch]$Download, [switch]$Firewall, [switch]$Drivers, [switch]$Service, [switch]$Remove)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 
 function Select-SignedPackage([string]$Title, [string]$Filter) {
     $dialog = New-Object System.Windows.Forms.OpenFileDialog
     $dialog.Title = $Title
+    $dialog.InitialDirectory = Join-Path $PSScriptRoot 'extras'
     $dialog.Filter = $Filter
     if ($dialog.ShowDialog() -ne 'OK') { return }
     $signature = Get-AuthenticodeSignature -LiteralPath $dialog.FileName
@@ -16,7 +17,7 @@ function Select-SignedPackage([string]$Title, [string]$Filter) {
 }
 
 try {
-    Get-NetFirewallRule -Name 'WorldDesktop-QUIC','WorldDesktop-Wake' -ErrorAction SilentlyContinue |
+    Get-NetFirewallRule -Name 'WorldDesktop-QUIC','WorldDesktop-TCP','WorldDesktop-Wake' -ErrorAction SilentlyContinue |
         Remove-NetFirewallRule
     $agent = Join-Path $PSScriptRoot 'WorldDesktopHost.exe'
     if ($Remove) {
@@ -33,8 +34,16 @@ try {
     if ($LASTEXITCODE) { throw 'Application ACL setup failed' }
     if ($Firewall) {
         $app = Join-Path $PSScriptRoot 'world_desktop.exe'
+        New-NetFirewallRule -Name WorldDesktop-TCP -DisplayName 'World Desktop TCP' -Program $app -Profile Private -Protocol TCP -LocalPort 7777 -RemoteAddress LocalSubnet -Direction Inbound -Action Allow
         New-NetFirewallRule -Name WorldDesktop-QUIC -DisplayName 'World Desktop QUIC' -Program $app -Profile Private -Protocol UDP -LocalPort 7777 -RemoteAddress LocalSubnet -Direction Inbound -Action Allow
         New-NetFirewallRule -Name WorldDesktop-Wake -DisplayName 'World Desktop Wake' -Program $app -Profile Private -Protocol UDP -RemotePort 9 -Direction Outbound -Action Allow
+    }
+    if ($Download) {
+        try {
+            & (Join-Path $PSScriptRoot 'download.ps1')
+        } catch {
+            [void][Windows.Forms.MessageBox]::Show("Optional packages incomplete. Retry download.ps1 as administrator.$([Environment]::NewLine)$($_.Exception.Message)", 'World Desktop')
+        }
     }
     if ($Drivers) {
         $devices = (Get-PnpDevice -PresentOnly | Where-Object Status -eq OK).FriendlyName

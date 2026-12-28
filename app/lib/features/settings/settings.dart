@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import '../../core/theme/theme.dart';
 
 class Settings extends StatelessWidget {
@@ -13,6 +15,20 @@ class Settings extends StatelessWidget {
     }
 
     return FlowPage([
+      if (Platform.isLinux || Platform.isWindows)
+        Panel(heading: 'Запуск', icon: Icons.power_settings_new, [
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Запускать при входе в систему'),
+            subtitle: const Text(
+              'Открывает World Desktop для текущего пользователя. Приём включится только для устройств с постоянным доступом.',
+            ),
+            value: app.launchOnLogin,
+            onChanged: app.changingStartup
+                ? null
+                : (v) => app.run(() => app.changeStartup(v)),
+          ),
+        ]),
       Panel(heading: 'Профиль хоста', icon: Icons.videocam_outlined, [
         const Text('Для новых подключений и виртуальных мониторов'),
         gap,

@@ -14,6 +14,25 @@ List<int> unhex(String key) {
   ];
 }
 
+String deviceCard(String id, String key) => Uri(
+  scheme: 'wd',
+  host: 'device',
+  queryParameters: {'id': id, 'key': key},
+).toString();
+
+({String id, String? key}) readDevice(String input) {
+  final uri = Uri.tryParse(input.trim());
+  final card = uri != null && uri.scheme == 'wd' && uri.host == 'device';
+  final id = (card ? uri.queryParameters['id'] ?? '' : input.trim())
+      .toLowerCase();
+  final key = card ? uri.queryParameters['key'] ?? '' : null;
+  final valid = RegExp(r'^[a-fA-F0-9]{64}$');
+  if (!valid.hasMatch(id) || key != null && !valid.hasMatch(key)) {
+    throw const FormatException('Проверьте Device ID или карточку устройства');
+  }
+  return (id: id, key: key);
+}
+
 String shortId(String id) => id.length <= 14
     ? id
     : '${id.substring(0, 7)}…${id.substring(id.length - 5)}';

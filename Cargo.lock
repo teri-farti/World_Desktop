@@ -3826,7 +3826,7 @@ dependencies = [
 
 [[package]]
 name = "wd-audio"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "cc",
  "libopus_sys",
@@ -3840,7 +3840,7 @@ dependencies = [
 
 [[package]]
 name = "wd-audit"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3853,7 +3853,7 @@ dependencies = [
 
 [[package]]
 name = "wd-capture"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "wd-protocol",
  "windows-capture",
@@ -3861,7 +3861,7 @@ dependencies = [
 
 [[package]]
 name = "wd-codec"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "openh264",
  "wd-capture",
@@ -3870,7 +3870,7 @@ dependencies = [
 
 [[package]]
 name = "wd-crypto"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "argon2",
  "chacha20poly1305 0.10.1",
@@ -3890,7 +3890,7 @@ dependencies = [
 
 [[package]]
 name = "wd-doctor"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "rand 0.8.8",
  "wd-audio",
@@ -3899,7 +3899,7 @@ dependencies = [
 
 [[package]]
 name = "wd-ffi"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "flutter_rust_bridge",
  "hex",
@@ -3923,7 +3923,7 @@ dependencies = [
 
 [[package]]
 name = "wd-input"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "evdev",
  "libloading",
@@ -3935,7 +3935,7 @@ dependencies = [
 
 [[package]]
 name = "wd-net"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "hex",
  "quinn",
@@ -3948,7 +3948,7 @@ dependencies = [
 
 [[package]]
 name = "wd-protocol"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "bincode",
  "serde",
@@ -3956,7 +3956,7 @@ dependencies = [
 
 [[package]]
 name = "wd-session"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "axum",
  "serde",
@@ -3978,7 +3978,7 @@ dependencies = [
 
 [[package]]
 name = "wd-signaling"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3995,7 +3995,7 @@ dependencies = [
 
 [[package]]
 name = "wd-workspace"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "hex",
  "rand 0.8.8",

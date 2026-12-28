@@ -70,32 +70,98 @@ pub fn remember_peer(device_id: String, account: String, tier: String) -> Result
     revoke_device(id)
 }
 pub fn accounts() -> Result<String, String> {
-    let entries = TRUST.lock().map_err(error)?.contacts().map_err(error)?;
+    let trust = TRUST.lock().map_err(error)?;
+    let entries = trust.contacts().map_err(error)?;
     let records: Vec<_> = entries
         .iter()
         .map(|c| {
-            json!({
+            let access = trust.saved_access(c).map_err(error)?;
+            Ok::<_, String>(json!({
+                "access": access.map(|a| json!({"address":a.address, "monitor":a.monitor,"permissions":a.permissions})),
                 "account": c.account,
                 "device_id": hex::encode(c.device.0),
                 "fingerprint": hex::encode(c.fingerprint.0),
                 "tier": c.tier
-            })
+            }))
         })
-        .collect();
+        .collect::<Result<_,_>>()?;
     Ok(json!(records).to_string())
 }
+/// Only a physical source with a unique, nonempty name can survive a restart.
+pub fn save_access(
+    device_id: String,
+    scope: Option<String>,
+    address: String,
+) -> Result<(), String> {
+    let id = DeviceId(bytes(&device_id)?);
+    let mut trust = TRUST.lock().map_err(error)?;
+    let saved = if let Some(raw) = scope {
+        let scope: Scope = serde_json::from_str(&raw).map_err(error)?;
+        let Target::Physical(handle) = scope.target else {
+            return Err("Select a physical source".into());
+        };
+        let sources = monitors()?;
+        let monitor = sources
+            .iter()
+            .find(|(h, _)| *h == handle)
+            .ok_or("Source unavailable")?
+            .1
+            .clone();
+        unique_monitor(&sources, &monitor)?;
+        let address = address.parse().map_err(error)?;
+        for other in trust.contacts().map_err(error)? {
+            if other.device != id
+                && trust
+                    .saved_access(&other)
+                    .map_err(error)?
+                    .is_some_and(|a| a.address == address)
+            {
+                return Err("Choose a separate port for each device".into());
+            }
+        }
+        Some(wd_crypto::SavedAccess {
+            device: id,
+            fingerprint: trust.pinned(id).map_err(error)?.ok_or("Unknown device")?,
+            address,
+            monitor,
+            permissions: scope.permissions,
+        })
+    } else {
+        None
+    };
+    trust.save_access(id, saved).map_err(error)?;
+    revoke_device(id)
+}
+
+pub fn listen_saved(device_id: String, video: String) -> Result<String, String> {
+    let id = DeviceId(bytes(&device_id)?);
+    let trust = TRUST.lock().map_err(error)?;
+    let c = trust.contact(id).map_err(error)?.ok_or("Unknown device")?;
+    let saved = trust
+        .saved_access(&c)
+        .map_err(error)?
+        .ok_or("Access revoked")?;
+    listen(
+        saved.address.to_string(),
+        "tcp".into(),
+        id,
+        StreamConfig::from_json(&video)?,
+        Some(saved),
+    )
+}
+
 /// Apply the saved device group to a freshly selected target.
 pub fn authorize_peer(device_id: String, scope: String) -> Result<(), String> {
     let id = DeviceId(bytes(&device_id)?);
-    let trust = TRUST.lock().map_err(error)?;
+    let mut trust = TRUST.lock().map_err(error)?;
     let c = trust.contact(id).map_err(error)?.ok_or("Unknown contact")?;
+    let scope = serde_json::from_str(&scope).map_err(error)?;
+    if trust.saved_access(&c).map_err(error)?.is_some() {
+        trust.save_access(id, None).map_err(error)?;
+        revoke_device(id)?;
+    }
     host(|h| {
-        h.allow(
-            id,
-            c.fingerprint,
-            c.tier,
-            serde_json::from_str(&scope).map_err(error)?,
-        );
+        h.allow(id, c.fingerprint, c.tier, scope);
         Ok(())
     })?;
     changed();
@@ -106,6 +172,7 @@ pub fn set_peer(device_id: String, tier: String, scope: String) -> Result<(), St
     let tier = access_tier(&tier)?;
     let scope = serde_json::from_str(&scope).map_err(error)?;
     let mut trust = TRUST.lock().map_err(error)?;
+    cancel_saved(id)?;
     let account = trust
         .contact(id)
         .map_err(error)?
@@ -164,6 +231,7 @@ pub fn listen_once(
         transport,
         DeviceId(bytes(&expected_device)?),
         StreamConfig::from_json(&video)?,
+        None,
     )
 }
 pub fn connect(

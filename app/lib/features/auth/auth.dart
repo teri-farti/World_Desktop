@@ -240,18 +240,7 @@ class _HomeState extends State<Home> {
                             ),
                           ),
                         ),
-                        if (a.id.isNotEmpty)
-                          IconButton(
-                            icon: const Icon(Icons.qr_code_2),
-                            tooltip: 'Показать QR',
-                            onPressed: () => showDialog(
-                              context: c,
-                              builder: (_) => AlertDialog(
-                                title: const Text('Device ID'),
-                                content: Qr(a.id),
-                              ),
-                            ),
-                          ),
+                        if (a.id.isNotEmpty) qrButton('Device ID', a.id),
                       ],
                     ),
                     gap,
@@ -282,6 +271,15 @@ class _HomeState extends State<Home> {
                         tilePadding: EdgeInsets.zero,
                         title: const Text('Ключ и отпечаток'),
                         children: [
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('Добавить в контакты'),
+                            subtitle: const Text('ID и публичный ключ'),
+                            trailing: qrButton(
+                              'Карточка устройства',
+                              deviceCard(a.id, a.identity!['public_key']),
+                            ),
+                          ),
                           for (final pair in {
                             'id': 'Device ID',
                             'public_key': 'Публичный ключ',
@@ -291,14 +289,24 @@ class _HomeState extends State<Home> {
                               contentPadding: EdgeInsets.zero,
                               title: Text(pair.value),
                               subtitle: SelectableText(a.identity![pair.key]),
-                              trailing: copy(a.identity![pair.key]),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  qrButton(pair.value, a.identity![pair.key]),
+                                  copy(a.identity![pair.key]),
+                                ],
+                              ),
                             ),
                         ],
                       ),
                       if (a.hosting) ...[
                         Row(
                           children: [
-                            title(showPin ? a.pin : '•••• ••••'),
+                            Flexible(
+                              child: FittedBox(
+                                child: title(showPin ? a.pin : '•••• ••••'),
+                              ),
+                            ),
                             IconButton(
                               icon: Icon(
                                 showPin
@@ -308,6 +316,7 @@ class _HomeState extends State<Home> {
                               onPressed: () =>
                                   setState(() => showPin = !showPin),
                             ),
+                            if (showPin) qrButton('PIN', a.pin),
                             copy(a.pin),
                           ],
                         ),
@@ -469,15 +478,28 @@ class _HomeState extends State<Home> {
           ),
           for (final info in a.listeners.values) ...[
             gap,
-            SelectableText('Адрес • ${info['address']}'),
+            if (info['saved'] != null)
+              Text('Постоянный доступ • ${a.name(info['saved'])}'),
+            Row(
+              children: [
+                Expanded(child: SelectableText('Адрес • ${info['address']}')),
+                qrButton('Адрес', info['address']),
+                copy(info['address']),
+              ],
+            ),
             if (info['certificate'] != null)
               Row(
                 children: [
                   const Expanded(child: Text('Сертификат QUIC')),
+                  qrButton('Сертификат QUIC', info['certificate']),
                   copy(info['certificate']),
                 ],
               ),
           ],
+          if (a.saved.isNotEmpty)
+            const Text(
+              'После остановки постоянный доступ возобновится при следующем запуске хоста. Отозвать его можно в контактах.',
+            ),
           TextButton(
             onPressed: () => a.run(a.stop),
             child: Text(

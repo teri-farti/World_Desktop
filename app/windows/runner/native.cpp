@@ -372,6 +372,34 @@ void StartNative(HWND window, flutter::FlutterEngine* engine) {
         SetTimer(bar.overlay, 1, 32, nullptr);
         InvalidateRect(bar.overlay, nullptr, FALSE);
       }
+    } else if (method == "startup") {
+      constexpr auto run = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+      constexpr auto name = L"WorldDesktop";
+      wchar_t path[260]{};
+      const DWORD len = GetModuleFileNameW(nullptr, path, 260);
+      if (!len || len >= 258) {
+        result->Error("startup", "Проверьте длину пути к приложению");
+        return;
+      }
+      const std::wstring command = L"\"" + std::wstring(path) + L"\"";
+      if (auto enabled = std::get_if<bool>(&args)) {
+        const auto status = *enabled
+            ? RegSetKeyValueW(HKEY_CURRENT_USER, run, name, REG_SZ,
+                              command.c_str(), static_cast<DWORD>(
+                                  (command.size() + 1) * sizeof(wchar_t)))
+            : RegDeleteKeyValueW(HKEY_CURRENT_USER, run, name);
+        if (status != ERROR_SUCCESS && (*enabled || status != ERROR_FILE_NOT_FOUND)) {
+          result->Error("startup", "Не удалось изменить автозапуск");
+          return;
+        }
+      }
+      wchar_t current[261]{};
+      DWORD size = sizeof(current);
+      auto status = RegGetValueW(HKEY_CURRENT_USER, run, name, RRF_RT_REG_SZ,
+                                 nullptr, current, &size);
+      result->Success(flutter::EncodableValue(
+          status == ERROR_SUCCESS && command == current));
+      return;
     } else if (method == "hotkey") {
       UnregisterHotKey(root, 1);
       if (!RegisterHotKey(root, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,

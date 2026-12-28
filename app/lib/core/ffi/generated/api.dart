@@ -49,6 +49,20 @@ Future<void> rememberPeer({
 
 Future<String> accounts() => RustLib.instance.api.crateApiAccounts();
 
+/// Only a physical source with a unique, nonempty name can survive a restart.
+Future<void> saveAccess({
+  required String deviceId,
+  String? scope,
+  required String address,
+}) => RustLib.instance.api.crateApiSaveAccess(
+  deviceId: deviceId,
+  scope: scope,
+  address: address,
+);
+
+Future<String> listenSaved({required String deviceId, required String video}) =>
+    RustLib.instance.api.crateApiListenSaved(deviceId: deviceId, video: video);
+
 /// Apply the saved device group to a freshly selected target.
 Future<void> authorizePeer({required String deviceId, required String scope}) =>
     RustLib.instance.api.crateApiAuthorizePeer(

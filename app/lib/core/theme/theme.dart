@@ -272,6 +272,28 @@ Widget copy(String text) => Builder(
   ),
 );
 
+Widget qrButton(String label, String data) => Builder(
+  builder: (context) => IconButton(
+    icon: const Icon(Icons.qr_code_2),
+    tooltip: 'QR • $label',
+    onPressed: () => showDialog<void>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(label),
+        scrollable: true,
+        content: SizedBox(width: 380, child: Qr(data, size: 360)),
+        actions: [
+          copy(data),
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: const Text('Закрыть'),
+          ),
+        ],
+      ),
+    ),
+  ),
+);
+
 class Qr extends StatelessWidget {
   const Qr(this.data, {super.key, this.size = 192});
   final String data;
@@ -280,7 +302,13 @@ class Qr extends StatelessWidget {
   Widget build(BuildContext context) => Center(
     child: Semantics(
       label: 'QR-код',
-      child: CustomPaint(size: Size.square(size), painter: _Qr(data)),
+      child: SizedBox(
+        width: size,
+        child: AspectRatio(
+          aspectRatio: 1,
+          child: CustomPaint(painter: _Qr(data)),
+        ),
+      ),
     ),
   );
 }

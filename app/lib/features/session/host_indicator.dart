@@ -111,7 +111,13 @@ class HostIndicator extends StatelessWidget {
               : 'Наблюдатель',
         ),
         [
-          Text(app.label(c.target)),
+          Row(
+            children: [
+              Expanded(child: Text(app.label(c.target))),
+              qrButton('Session ID', c.id),
+              copy(c.id),
+            ],
+          ),
           gap,
           chips([
             badge(c.listening ? 'Звук передаётся' : 'Звук выключен'),
