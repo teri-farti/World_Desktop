@@ -29,6 +29,8 @@ Rust implements authenticated peer connections, encrypted signaling, local audit
 | Linux | Ubuntu 24.04 [amd64](https://github.com/teri-farti/World_Desktop/releases/download/v1.2.0/world-desktop-1.2.0-amd64.deb) or [arm64](https://github.com/teri-farti/World_Desktop/releases/download/v1.2.0/world-desktop-1.2.0-arm64.deb). Run `sudo apt install ./world-desktop-1.2.0-$(dpkg --print-architecture).deb`. [AppImages](https://github.com/teri-farti/World_Desktop/releases/tag/v1.2.0) offer dependency setup on apt desktops with polkit. |
 | Android 11+ client | [ARM64 APK](https://github.com/teri-farti/World_Desktop/releases/download/v1.2.0/WorldDesktop-1.2.0-android-arm64-v8a.apk) or [ARMv7 APK](https://github.com/teri-farti/World_Desktop/releases/download/v1.2.0/WorldDesktop-1.2.0-android-armeabi-v7a.apk). Native libraries are included. |
 
+For persistent access, exchange device cards and verify fingerprints on both sides. On the host, select **Contacts → Own devices → Permissions**, choose a screen and enable **Always allow without PIN**. Connect over TCP with **Trusted device**. Enable **Start at login** in Settings if needed. The current UI is in Russian.
+
 ### Свои устройства без PIN
 
 1. На обоих устройствах откройте **Подключение → Ключ и отпечаток → Добавить в контакты**. Сканируйте QR внешней камерой или скопируйте карточку. В **Контакты → Мои устройства → Добавить** вставьте карточку другого устройства либо введите его ID и публичный ключ. Независимо сверьте отпечатки перед подтверждением.
@@ -38,13 +40,19 @@ Rust implements authenticated peer connections, encrypted signaling, local audit
 
 **Отозвать доступ** можно в карточке контакта. Это закроет приём и текущий сеанс. Смена ключа, группы или удаление контакта также сбрасывает допуск. **Остановить все сеансы** действует до следующего запуска хоста. Имя экрана должно оставаться уникальным. После изменения конфигурации мониторов проверьте выбор заново. Для окон, временных столов, PIN и приглашений разрешения остаются временными.
 
+| Карточка устройства | Постоянный доступ | Автозапуск |
+| --- | --- | --- |
+| [![Пример QR с тестовым ключом](docs/screenshots/06-device-card.png)](docs/screenshots/06-device-card.png) | [![Выбор порта и доступа без PIN](docs/screenshots/07-own-device.png)](docs/screenshots/07-own-device.png) | [![Запуск при входе](docs/screenshots/08-startup.png)](docs/screenshots/08-startup.png) |
+
+На снимках показаны демонстрационные данные. Нажмите на изображение, чтобы увеличить его.
+
 ### QR codes and downloads
 
 The QR button shares the exact field value. Device cards carry a Device ID and public key. PIN codes appear only after you reveal the digits. Keep PIN, invite and session codes private. QR generation runs locally. Use an external scanner and paste the result into the matching field.
 
 Windows Setup downloads optional packages by default. Portable builds start the same download in the background on first launch. The [downloader](packaging/windows/download.ps1) checks pinned SHA-256 values for [Android platform tools](https://developer.android.com/tools/releases/platform-tools), [virtual display](https://github.com/MolotovCherry/virtual-display-rs/releases/tag/v0.3.1), [VB-CABLE](https://vb-audio.com/Cable/) and [retired ViGEmBus](https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0). Find them under `extras` beside the executable. USB uses the downloaded adb. To retry, run `download.ps1` from that directory's parent with write access.
 
-Review driver signatures and licenses before installation. No driver installer or certificate import runs automatically. Hardware-specific GPU drivers, permissions, [display CLI and DS4 DLL](drivers/windows-vdd/README.md), [audio endpoints](docs/AUDIO.md) and Linux session services may require local configuration. Run **Диагностика** to check this machine.
+Review driver signatures and licenses before installation. No driver installer or certificate import runs automatically. On our test system Windows could not verify the trust chain for the virtual display MSI. Leave that package unused if trust cannot be established. Do not run its certificate import script to dismiss the warning. Hardware-specific GPU drivers, permissions, [display CLI and DS4 DLL](drivers/windows-vdd/README.md), [audio endpoints](docs/AUDIO.md) and Linux session services may require local configuration. Run **Диагностика** to check this machine.
 
 ## Screenshots
 
@@ -52,7 +60,7 @@ Review driver signatures and licenses before installation. No driver installer o
 | --- | --- |
 | [![Dashboard with devices, contacts and quick connect](docs/screenshots/01-dashboard.png)](docs/screenshots/01-dashboard.png) **Dashboard** · Connect by Device ID or choose a saved contact. | [![Live H.264 stream and telemetry](docs/screenshots/02-stream-hud.png)](docs/screenshots/02-stream-hud.png) **Live session** · Inspect stage timings and adaptive bitrate, or stop sharing. |
 | [![Virtual workspaces and controller slots](docs/screenshots/03-workspaces-coop.png)](docs/screenshots/03-workspaces-coop.png) **Workspaces** · Manage seats and swap players P1–P4. | [![Controller layout editor and gyroscope settings](docs/screenshots/04-controls-builder.png)](docs/screenshots/04-controls-builder.png) **Controls** · Arrange touch controls and configure the gyroscope. |
-| [![Permission matrix, timed invitation and diagnostics](docs/screenshots/05-security-doctor.png)](docs/screenshots/05-security-doctor.png) **Host tools** · Limit access to a window, set an expiry and check device support. | Open any image for the full view. The [capture script](app/tool/screenshots.dart) renders the Flutter UI with example identities and groups three host panels in the last image. The HUD shows a local encrypted H.264 loopback test. Timings depend on the machine and the test renderer. |
+| [![Permission matrix, timed invitation and diagnostics](docs/screenshots/05-security-doctor.png)](docs/screenshots/05-security-doctor.png) **Host tools** · Limit access to a window, set an expiry and check device support. | Open any image for the full view. The [capture script](app/tool/screenshots.dart) renders the Flutter UI with example identities and groups three host panels in the Host tools image. The HUD shows a local encrypted H.264 loopback test. Timings depend on the machine and the test renderer. |
 
 ## Feature roadmap
 

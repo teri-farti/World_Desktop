@@ -39,7 +39,7 @@ sudo usermod -aG wd-input,render "$USER"
 
 Мастер-иконка хранится в `assets/branding/world_desktop_icon.svg`. Установите Pillow и resvg-py и запустите `python scripts/branding.py` из корня проекта.
 
-Для обновления пяти PNG выполните `flutter test tool/screenshots.dart` из каталога `app` с Cargo и FFmpeg с libx264 в PATH. Тест использует демонстрационные профили. Он отправляет отрисованный Flutter кадр через локальное зашифрованное соединение и показывает измеренные задержки в HUD. Для сжатия без потерь из корня проекта выполните `oxipng -o 3 --strip safe docs/screenshots/*.png`.
+Для обновления восьми PNG выполните `flutter test tool/screenshots.dart` из каталога `app` с Cargo и FFmpeg с libx264 в PATH. Тест использует демонстрационные профили. Он отправляет отрисованный Flutter кадр через локальное зашифрованное соединение и показывает измеренные задержки в HUD. Для сжатия без потерь из корня проекта выполните `oxipng -o 3 --strip safe docs/screenshots/*.png`.
 
 ## Публикация
 

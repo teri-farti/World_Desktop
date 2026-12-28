@@ -83,6 +83,35 @@ void main() {
     );
     await shot('01-dashboard');
     app.hosting = true;
+    app.pin = '00123456';
+    app.targets = [const Source('Physical', 9, 'Экран • Studio Display')];
+    app.contacts.first['access'] = {
+      'monitor': 'Studio Display',
+      'address': '0.0.0.0:7777',
+      'permissions': observer,
+    };
+    app.update();
+    await settle();
+    await t.tap(find.text('Ключ и отпечаток'));
+    await settle();
+    await t.tap(find.byTooltip('QR • Карточка устройства'));
+    await shot('06-device-card');
+    await t.tap(find.text('Закрыть'));
+    await settle();
+    app.go(1);
+    await settle();
+    await t.tap(find.text('Права'));
+    await settle();
+    await t.ensureVisible(find.text('Всегда разрешать без PIN'));
+    await shot('07-own-device');
+    await t.tap(find.text('Отмена'));
+    await settle();
+    app.go(8);
+    await shot('08-startup');
+    app.contacts.first.remove('access');
+    app.targets = [];
+    app.pin = '';
+
     app.incoming = [
       for (final n in [0x34, 0x45])
         Connection({
