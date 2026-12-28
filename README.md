@@ -7,9 +7,9 @@
 ![Zero-Knowledge](https://img.shields.io/badge/Zero--Knowledge%20E2EE-1D3557?style=flat)
 ![Ultra-Low Latency](https://img.shields.io/badge/Ultra--Low%20Latency-E63946?style=flat)
 ![Windows 10/11](https://img.shields.io/badge/Windows%2010%2F11-0078D6?style=flat&logo=windows&logoColor=white)
-![Linux](https://img.shields.io/badge/Linux-FCC624?style=flat&logo=linux&logoColor=black)
+![Linux](https://img.shields.io/badge/Linux-333333?style=flat&logo=linux&logoColor=white)
 ![Android](https://img.shields.io/badge/Android-3DDC84?style=flat&logo=android&logoColor=white)
-[![Release v1.1.0](https://img.shields.io/badge/Release-v1.1.0-brightgreen?style=flat)](https://github.com/teri-farti/World_Desktop/releases/tag/v1.1.0)
+[![Release v1.1.0](https://img.shields.io/badge/Release%20v1.1.0-brightgreen?style=flat)](https://github.com/teri-farti/World_Desktop/releases/tag/v1.1.0)
 
 Cross-platform, ultra-low-latency remote desktop, game/application streaming, **Virtual Couch Co-op**, **Second Monitor / Graphics Tablet**, and isolated **Multi-Seat Virtual Workspaces** for **Windows**, **Linux**, and **Android**. Built with a high-performance **Rust** core, a **Zero-Knowledge** signaling server, and a **Flutter** UI.
 

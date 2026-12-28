@@ -1,5 +1,8 @@
 # World Desktop
 
+![Flutter](https://img.shields.io/badge/Flutter-02569B?style=flat&logo=flutter&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-000000?style=flat&logo=rust&logoColor=white)
+
 Приложение на Flutter. Состояние сеансов и подписку на события `wd-ffi` ведёт [Desktop](lib/core/state/session_store.dart) на базе Cubit. [Live](lib/features/session/session.dart) управляет конкретным потоком независимо от навигации. Отдельные уведомления обновляют HUD и пометки на экране.
 
 ## Сборка

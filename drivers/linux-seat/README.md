@@ -1,5 +1,8 @@
 # Linux displays and seats
 
+![Linux](https://img.shields.io/badge/Linux-333333?style=flat&logo=linux&logoColor=white)
+![Multi-Seat](https://img.shields.io/badge/Multi--Seat-00A896?style=flat)
+
 The tablet and guest modes use separate paths.
 
 * On the owner's Sway desktop, configure the tablet to create a headless output. The host uses [Sway IPC](https://manpages.debian.org/trixie/sway/sway-ipc.7.en.html) through SWAYSOCK, captures that named output with [grim](https://manpages.debian.org/trixie/grim/grim.1.en.html) and maps the named uinput pen with [map_to_output](https://manpages.debian.org/trixie/sway/sway-input.5.en.html). This requires Sway with create_output, custom modes and screencopy support. Removing the display disables its output. Tiled windows return to the original output using its current layout. Floating windows also restore their rectangle.

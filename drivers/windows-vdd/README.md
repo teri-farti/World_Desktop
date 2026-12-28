@@ -1,5 +1,8 @@
 # Windows display and input adapters
 
+![Windows](https://img.shields.io/badge/Windows-0078D6?style=flat)
+![IddCx](https://img.shields.io/badge/IddCx-8A2BE2?style=flat)
+
 The host expects an installed, signed IddCx driver and a locally approved executable compatible with the [virtual-display-rs CLI](https://github.com/MolotovCherry/virtual-display-rs/blob/master/rust/virtual-display-driver-cli/src/main.rs). Set `WD_VDD_CLI` to its absolute path. The adapter runs `add --name <label> <width>x<height>@<fps>`, looks for one new monitor and calls `remove <label>` on teardown. Avoid changing the monitor topology during provisioning. The monitor discovery heuristic cannot establish hardware identity during simultaneous hotplug.
 
 `wd-doctor` checks the PnP name and CLI path separately. Neither check exercises device creation. The repository ships no driver installer or signed driver. HDR negotiation and the per-display audio endpoint are outside the current adapter. The optional IPC types describe the alternate service integration. No local pipe is opened by the CLI adapter.

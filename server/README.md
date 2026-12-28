@@ -1,5 +1,9 @@
 # Blind signaling relay
 
+![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat&logo=docker&logoColor=white)
+![Linux](https://img.shields.io/badge/Linux-333333?style=flat&logo=linux&logoColor=white)
+![STUN / TURN](https://img.shields.io/badge/STUN%20%2F%20TURN-8A2BE2?style=flat)
+
 ## Linux Docker Compose
 
 Use a dedicated Linux host with a public IPv4 address and DNS A record. Allow TCP 80/443 for Caddy, UDP and TCP 3478 for STUN/TURN and UDP 49160–49200 for allocations. Restrict access to trusted clients at the perimeter. Registration is open to anyone who can reach the endpoint, including issuance of TURN credentials. For NAT use a public/private mapping in WD_PUBLIC_IP and forward the same ports.
