@@ -3,7 +3,7 @@ from io import BytesIO
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-from PIL import Image
+from PIL import Image, ImageChops
 from resvg_py import svg_to_bytes
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,11 +19,19 @@ def render(path, size, layer="full"):
     if layer != "full":
         svg.remove(svg.find(".//*[@id='tile']"))
         if layer == "adaptive":
-            svg.set("viewBox", "-192 -192 1408 1408")
+            svg.set("viewBox", "-12 -12 152 152")
         else:
-            svg.set("viewBox", "112 112 800 800")
+            svg.set("viewBox", "14 14 100 100")
     path.parent.mkdir(parents=True, exist_ok=True)
     data = svg_to_bytes(svg_string=ET.tostring(svg, encoding="unicode"), width=size, height=size)
+    if layer == "status":
+        # Convert the mint continents to cutouts for Android's tinted icons.
+        image = Image.open(BytesIO(data)).convert("RGBA")
+        alpha = image.getchannel("R").point(lambda r: max(0, 255 - r * 255 / 174))
+        mask = Image.new("RGBA", image.size, "white")
+        mask.putalpha(ImageChops.multiply(alpha, image.getchannel("A")))
+        mask.save(path)
+        return mask
     path.write_bytes(data)
     return Image.open(BytesIO(data))
 

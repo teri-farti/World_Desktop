@@ -1,40 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <title>World Desktop</title>
-  <defs>
-    <linearGradient id="emerald" x1="0" y1="0" x2=".7" y2="1">
-      <stop stop-color="#16c96f"/>
-      <stop offset=".54" stop-color="#00995e"/>
-      <stop offset="1" stop-color="#005645"/>
-    </linearGradient>
-    <radialGradient id="glow">
-      <stop offset=".55" stop-color="#40ffd2" stop-opacity="0"/>
-      <stop offset=".76" stop-color="#55ffba" stop-opacity=".34"/>
-      <stop offset="1" stop-color="#31ffbc" stop-opacity="0"/>
-    </radialGradient>
-  </defs>
-  <g id="tile">
-    <rect width="1024" height="1024" rx="228" fill="url(#emerald)"/>
-    <circle cx="512" cy="512" r="486" fill="url(#glow)"/>
-  </g>
-  <g id="globe" fill="white">
-    <circle cx="512" cy="512" r="346" fill="none" stroke="white" stroke-width="68"/>
-    <path d="M206 415 Q243 252 411 187 L511 175
-      C518 218 491 242 452 253 L414 264
-      C393 270 384 292 368 310 L340 342
-      C316 370 329 405 361 410
-      C395 417 402 371 437 371
-      C486 371 470 426 509 439
-      L574 458 C597 464 610 483 627 499
-      L661 530 C693 560 679 603 640 610
-      L604 616 Q566 622 559 658
-      C548 710 492 702 489 750
-      C486 795 422 752 420 670
-      C420 622 345 606 345 553
-      C345 510 371 501 328 482
-      L262 456 Q226 444 206 415Z"/>
-    <path d="M815 356 C797 384 782 399 752 412
-      C695 437 704 509 759 521
-      Q783 526 780 567 C775 611 802 632 832 632
-      Q883 473 815 356Z"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
+<title>World Desktop</title>
+<rect id="tile" width="128" height="128" rx="29" fill="#AEF5D6"/>
+<circle cx="64" cy="64" r="42" fill="#004C40"/>
+<clipPath id="globe"><circle cx="64" cy="64" r="36"/></clipPath>
+<path clip-path="url(#globe)" fill="#AEF5D6" d="M19 18H89L79 33L70 36L64 46L54 50L50 57Q48 62 57 63L64 61L82 70Q88 73 81 80L72 88L66 104L57 100L58 85L51 78L50 70L38 64L28 50L20 48ZM92 20L83 41L108 51V18Z"/>
 </svg>

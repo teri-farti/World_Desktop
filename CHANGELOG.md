@@ -10,7 +10,7 @@
 
 ## Desktop and mobile
 
-- The new green planet appears on the dashboard, capture indicator, Windows executable, tray, shortcuts and installer, Linux desktop entries and AppImage, and Android launcher. Android uses a monochrome notification icon.
+- The mint and dark green globe (build 4) appears on the dashboard, capture indicator, Windows executable, tray, shortcuts and installer, Linux desktop entries and AppImage, and Android launcher. Android uses a monochrome notification icon.
 - Desktop layouts adapt to display scaling. Android requests notification and Bluetooth access at runtime.
 - The README includes five screenshots from the Flutter app, including a local stream with stage timings.
 

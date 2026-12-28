@@ -1,4 +1,4 @@
-# World Desktop
+# <img src="assets/branding/64.png" width="40" height="40" alt=""> World Desktop
 
 ![Rust](https://img.shields.io/badge/Rust-000000?style=flat&logo=rust&logoColor=white)
 ![Flutter](https://img.shields.io/badge/Flutter-02569B?style=flat&logo=flutter&logoColor=white)
