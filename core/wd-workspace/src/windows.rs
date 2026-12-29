@@ -128,8 +128,12 @@ impl WindowTransfer {
         Ok(h as u64)
     }
 }
+enum Driver {
+    Cli(PathBuf),
+    Parsec(parsec::Display),
+}
 pub struct Native {
-    cli: PathBuf,
+    driver: Driver,
     name: String,
     monitor: usize,
     window: WindowTransfer,
@@ -147,30 +151,51 @@ impl Native {
         if b != DisplayBackend::IddCx {
             return Err(io::ErrorKind::Unsupported.into());
         }
-        let cli = PathBuf::from(std::env::var_os("WD_VDD_CLI").ok_or(io::ErrorKind::NotFound)?);
-        if !cli.is_absolute() {
-            return Err(denied());
-        }
         let before = monitors()?;
-        Self::run(
-            &cli,
-            &[
-                "add",
-                "--name",
-                &name,
-                &format!("{}x{}@{}", p.width, p.height, p.fps),
-            ],
-        )?;
+        let driver = if let Some(cli) = std::env::var_os("WD_VDD_CLI") {
+            let cli = PathBuf::from(cli);
+            if !cli.is_absolute() {
+                return Err(denied());
+            }
+            Self::run(
+                &cli,
+                &[
+                    "add",
+                    "--name",
+                    &name,
+                    &format!("{}x{}@{}", p.width, p.height, p.fps),
+                ],
+            )?;
+            Driver::Cli(cli)
+        } else {
+            Driver::Parsec(parsec::Display::create()?)
+        };
         let mut d = Self {
-            cli,
+            driver,
             name,
             monitor: 0,
             window: WindowTransfer::default(),
             container: None,
             active: true,
         };
+        let mut mode_set = false;
         for _ in 0..50 {
             std::thread::sleep(std::time::Duration::from_millis(100));
+            if let Driver::Parsec(display) = &d.driver {
+                if let Some((h, device)) = monitors()?
+                    .into_iter()
+                    .find_map(|h| display.device_name(h).map(|name| (h, name)))
+                {
+                    if !mode_set {
+                        parsec::set_mode(&device, &p)?;
+                        mode_set = true;
+                        continue; // a mode change can invalidate the original HMONITOR
+                    }
+                    d.monitor = h;
+                    return Ok(d);
+                }
+                continue;
+            }
             let new: Vec<_> = monitors()?
                 .into_iter()
                 .filter(|h| !before.contains(h))
@@ -186,7 +211,10 @@ impl Native {
         Err(io::ErrorKind::TimedOut.into())
     }
     pub fn source(&self) -> io::Result<u64> {
-        if self.active && monitors()?.contains(&self.monitor) {
+        if self.active
+            && monitors()?.contains(&self.monitor)
+            && !matches!(&self.driver, Driver::Parsec(d) if d.device_name(self.monitor).is_none())
+        {
             Ok(self.monitor as u64)
         } else {
             Err(denied())
@@ -231,7 +259,10 @@ impl Native {
             let _ = self.window.restore();
         }
         if self.active {
-            Self::run(&self.cli, &["remove", &self.name])?;
+            match &mut self.driver {
+                Driver::Cli(cli) => Self::run(cli, &["remove", &self.name])?,
+                Driver::Parsec(display) => display.stop()?,
+            }
             self.active = false
         }
         Ok(())

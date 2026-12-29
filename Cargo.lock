@@ -3895,6 +3895,7 @@ dependencies = [
  "rand 0.8.8",
  "wd-audio",
  "wd-codec",
+ "wd-workspace",
 ]
 
 [[package]]

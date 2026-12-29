@@ -34,7 +34,11 @@ pub trait WorkspaceManager {
 #[path = "../../../drivers/windows-vdd/ipc.rs"]
 pub mod ipc;
 #[cfg(windows)]
+mod parsec;
+#[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub use parsec::probe as probe_parsec;
 #[cfg(windows)]
 pub use windows::{GuestWindow, Native, WindowTransfer};
 #[cfg(target_os = "linux")]

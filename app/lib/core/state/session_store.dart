@@ -285,7 +285,8 @@ class Desktop extends Cubit<int> {
     final path = File(Platform.resolvedExecutable).parent.path;
     if (await File('$path/components.ps1').exists() ||
         !await File('$path/download.ps1').exists() ||
-        await File('$path/extras/ready-v1').exists())
+        (await File('$path/extras/ready-v2').exists() &&
+            await File('$path/extras/platform-tools/adb.exe').exists()))
       return;
     final shell = Platform.environment['SystemRoot'];
     if (shell == null) return;

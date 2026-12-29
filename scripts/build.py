@@ -6,6 +6,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,12 +63,16 @@ def windows_bundle(bundle, release):
             raise FileNotFoundError(bundle / required)
     if (bundle / "wd_ffi.dll").read_bytes() != (release / "wd_ffi.dll").read_bytes():
         raise RuntimeError("Stale Rust DLL")
-    run(bundle / "wd-doctor.exe", "--help", cwd=bundle)
+    run(bundle / "wd-doctor.exe", "--check-runtime", cwd=bundle)
     shutil.make_archive(str(DIST / f"WorldDesktop-{VERSION}-windows-x64-portable"), "zip", bundle)
     compiler = shutil.which("iscc") or next(
         p for base in (Path(os.environ["ProgramFiles(x86)"]), Path(os.environ["LOCALAPPDATA"]) / "Programs")
         if (p := base / "Inno Setup 6/ISCC.exe").exists())
-    run(compiler, "/DVersion=" + VERSION, ROOT / "packaging/windows/setup.iss")
+    # Keep the last working setup until Inno finishes updating PE resources.
+    with tempfile.TemporaryDirectory(dir=ROOT / "target") as staging:
+        run(compiler, "/Q", "/O" + staging, "/DVersion=" + VERSION, ROOT / "packaging/windows/setup.iss")
+        setup = Path(staging) / f"WorldDesktop-{VERSION}-windows-x64-setup.exe"
+        setup.replace(DIST / setup.name)
 
 
 def android_artifacts():

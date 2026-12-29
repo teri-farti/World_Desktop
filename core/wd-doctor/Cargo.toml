@@ -15,3 +15,6 @@ android = []
 rand.workspace=true
 wd-codec.workspace=true
 wd-audio.workspace=true
+
+[target.'cfg(windows)'.dependencies]
+wd-workspace.workspace=true

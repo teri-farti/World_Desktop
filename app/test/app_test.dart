@@ -394,6 +394,59 @@ void main() {
     await t.pumpAndSettle();
     expect(find.textContaining('ViGEmBus'), findsOneWidget);
   });
+  testWidgets('wd-doctor shows only available hardware codecs', (t) async {
+    const codecs = {
+      'Nvenc': 'NVENC',
+      'Amf': 'AMF',
+      'Qsv': 'QSV',
+      'VaApi': 'VA-API',
+      'MediaCodec': 'MediaCodec',
+    };
+    for (final active in codecs.keys) {
+      await t.pumpWidget(
+        wrap(
+          DoctorReport([
+            for (final name in codecs.keys)
+              name == active
+                  ? '$name Available("ok")'
+                  : '$name Optional("off")',
+          ]),
+        ),
+      );
+      expect(find.text(codecs[active]!), findsOneWidget);
+      expect(find.byType(ListTile), findsOneWidget);
+    }
+  });
+  testWidgets('optional devices do not mask a failed runtime', (t) async {
+    for (final works in [true, false]) {
+      await t.pumpWidget(
+        wrap(
+          DoctorReport([
+            'Software ${works ? "Available" : "Missing"}("H.264")',
+            'AudioCodec Available("Opus")',
+            'Amf Optional("encode=false")',
+            'Qsv Missing("encode=false")',
+            'Nvenc Inconclusive("unknown")',
+            'MediaCodec Unsupported',
+            'VirtualAudio Optional("cables")',
+          ]),
+        ),
+      );
+      for (final label in ['AMF', 'QSV', 'NVENC', 'MediaCodec']) {
+        expect(find.text(label), findsNothing);
+      }
+      expect(find.text('Программный H.264'), findsOneWidget);
+      expect(find.text('Виртуальный звук'), findsOneWidget);
+      expect(find.textContaining('недоступно'), findsOneWidget);
+      expect(find.byIcon(Icons.cancel), works ? findsNothing : findsOneWidget);
+      expect(
+        find.text(
+          works ? 'Кодеки H.264 и Opus работают' : 'Не прошла проверка кодеков',
+        ),
+        findsOneWidget,
+      );
+    }
+  });
   testWidgets('key replacement requires independent confirmation', (t) async {
     await t.pumpWidget(wrap(KeyReview('ab' * 32, 'cd' * 32, 'ef' * 32)));
     expect(find.textContaining('MITM'), findsOneWidget);

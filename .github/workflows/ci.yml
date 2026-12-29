@@ -19,6 +19,9 @@ jobs:
       - run: rustup component add rustfmt clippy
       - if: runner.os == 'Windows'
         run: choco install ffmpeg -y --no-progress
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: ./packaging/windows/test-components.ps1
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ffmpeg libopus-dev libpipewire-0.3-dev
       - run: ./scripts/check.ps1

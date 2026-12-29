@@ -1,5 +1,7 @@
-param([switch]$Download, [switch]$Firewall, [switch]$Drivers, [switch]$Service, [switch]$Remove)
+param([switch]$Download, [switch]$Firewall, [switch]$Drivers, [switch]$Service,
+      [switch]$Remove, [switch]$Repair, [switch]$Silent)
 $ErrorActionPreference = 'Stop'
+if ($PSVersionTable.PSEdition -eq 'Desktop') { $env:PSModulePath = "$PSHOME\Modules" }
 Add-Type -AssemblyName System.Windows.Forms
 
 function Select-SignedPackage([string]$Title, [string]$Filter) {
@@ -16,7 +18,41 @@ function Select-SignedPackage([string]$Title, [string]$Filter) {
     }
 }
 
+function Install-Components {
+    foreach ($required in 'ffmpeg.exe','wd-doctor.exe','flutter_windows.dll','wd_ffi.dll','data\app.so') {
+        if (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot $required) -PathType Leaf)) {
+            throw "Missing $required. Reinstall World Desktop."
+        }
+    }
+    & (Join-Path $PSScriptRoot 'wd-doctor.exe') --check-runtime
+    if ($LASTEXITCODE) { throw 'H.264 or Opus test failed. Reinstall World Desktop.' }
+    if (!$Download -and !$Drivers) { return }
+    $verified = @{}
+    $issues = @()
+    try {
+        & (Join-Path $PSScriptRoot 'download.ps1') -Verified $verified
+    } catch { $issues += $_.Exception.Message }
+    if ($Drivers -and !$Silent) {
+        . (Join-Path $PSScriptRoot 'drivers.ps1')
+        try { Install-HostDrivers $verified }
+        catch { $issues += $_.Exception.Message }
+    }
+    if ($issues.Count) { throw ($issues -join [Environment]::NewLine) }
+}
+
 try {
+    if ($Repair) {
+        $user = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+        if (!$user.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            $argsLine = '-NoProfile -ExecutionPolicy RemoteSigned -File "' + $PSCommandPath + '" -Repair'
+            Start-Process -FilePath "$PSHOME\powershell.exe" -Verb RunAs -ArgumentList $argsLine
+            return
+        }
+        $Drivers = $true
+        Install-Components
+        [void][Windows.Forms.MessageBox]::Show('Packages verified. Restart Windows if requested by a driver, then run diagnostics.', 'World Desktop')
+        return
+    }
     Get-NetFirewallRule -Name 'WorldDesktop-QUIC','WorldDesktop-TCP','WorldDesktop-Wake' -ErrorAction SilentlyContinue |
         Remove-NetFirewallRule
     $agent = Join-Path $PSScriptRoot 'WorldDesktopHost.exe'
@@ -38,31 +74,7 @@ try {
         New-NetFirewallRule -Name WorldDesktop-QUIC -DisplayName 'World Desktop QUIC' -Program $app -Profile Private -Protocol UDP -LocalPort 7777 -RemoteAddress LocalSubnet -Direction Inbound -Action Allow
         New-NetFirewallRule -Name WorldDesktop-Wake -DisplayName 'World Desktop Wake' -Program $app -Profile Private -Protocol UDP -RemotePort 9 -Direction Outbound -Action Allow
     }
-    if ($Download) {
-        try {
-            & (Join-Path $PSScriptRoot 'download.ps1')
-        } catch {
-            [void][Windows.Forms.MessageBox]::Show("Optional packages incomplete. Retry download.ps1 as administrator.$([Environment]::NewLine)$($_.Exception.Message)", 'World Desktop')
-        }
-    }
-    if ($Drivers) {
-        $devices = (Get-PnpDevice -PresentOnly | Where-Object Status -eq OK).FriendlyName
-        $patterns = @{
-            'IddCx display' = 'virtual display|indirect display'
-            'Virtual audio' = 'virtual audio|VB-Audio|CABLE Input'
-            'GamepadBackend (ViGEmBus retired 2023-11-02)' = 'ViGEm|Virtual Gamepad Emulation'
-        }
-        foreach ($label in $patterns.Keys) {
-            if ($devices -match $patterns[$label]) { continue }
-            if ([Windows.Forms.MessageBox]::Show("$label not detected. Select a signed installer?", 'Drivers', 'YesNo') -ne 'Yes') { continue }
-            $file = Select-SignedPackage $label 'Vendor installer|*.exe;*.msi'
-            if ($file) {
-                $result = Start-Process -FilePath $file -PassThru -Wait
-                if ($result.ExitCode -notin 0,3010) { throw "$label failed" }
-            }
-        }
-    }
-    if ($Service -and !(Get-Service WorldDesktopHost -ErrorAction SilentlyContinue)) {
+    if ($Service -and !$Silent -and !(Get-Service WorldDesktopHost -ErrorAction SilentlyContinue)) {
         $file = Select-SignedPackage 'Select SCM-compatible WorldDesktopHost service' 'Service|*.exe'
         if ($file) {
             Copy-Item -LiteralPath $file -Destination $agent
@@ -72,7 +84,11 @@ try {
             Start-Service WorldDesktopHost
         }
     }
+    Install-Components
 } catch {
-    [void][Windows.Forms.MessageBox]::Show($_.Exception.Message, 'World Desktop setup failed')
+    if (!$Silent) {
+        [void][Windows.Forms.MessageBox]::Show($_.Exception.Message, 'World Desktop - incomplete setup')
+    }
+    [Console]::Error.WriteLine($_.Exception.Message)
     exit 1
 }

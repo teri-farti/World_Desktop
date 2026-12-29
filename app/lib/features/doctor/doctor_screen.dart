@@ -4,29 +4,60 @@ import 'doctor.dart';
 class DoctorReport extends StatelessWidget {
   const DoctorReport(this.rows, {super.key});
   final List<String> rows;
+
+  static const _hardwareCodecs = {
+    'Nvenc': 'NVENC',
+    'Amf': 'AMF',
+    'Qsv': 'QSV',
+    'VaApi': 'VA-API',
+    'MediaCodec': 'MediaCodec',
+  };
+
+  static bool _showRow(String row) {
+    if (row.endsWith(' Unsupported')) return false;
+    final name = row.split(' ').first;
+    return !_hardwareCodecs.containsKey(name) ||
+        row.startsWith('$name Available');
+  }
+
   @override
   Widget build(BuildContext context) => Column(
     children: [
-      if (rows.any((row) => row.contains(' Missing')))
+      if (rows.any(
+        (row) =>
+            row.startsWith('Software Missing') ||
+            row.startsWith('AudioCodec Missing'),
+      ))
         const ListTile(
           contentPadding: EdgeInsets.zero,
-          leading: Icon(Icons.info_outline),
-          title: Text('Базовый режим'),
+          leading: Icon(Icons.error_outline),
+          title: Text('Не прошла проверка кодеков'),
           subtitle: Text(
-            'Без ускорителя включите программный кодек. Если нет драйверов, выберите окно и отключите геймпад и виртуальный звук. Доступ к экрану выдаётся отдельно.',
+            'Проверьте FFmpeg и Opus. В Windows повторно запустите установщик World Desktop.',
+          ),
+        )
+      else if (rows.any((row) => row.startsWith('Software Available')) &&
+          rows.any((row) => row.startsWith('AudioCodec Available')))
+        const ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(Icons.check_circle_outline),
+          title: Text('Кодеки H.264 и Opus работают'),
+          subtitle: Text(
+            'Для передачи экрана можно использовать программный кодек. Ускорение зависит от видеокарты. Дополнительные драйверы нужны для второго экрана, виртуального звука и геймпада.',
           ),
         ),
-      for (final row in rows)
+      for (final row in rows.where(_showRow))
         Builder(
           builder: (c) {
             final name = row.split(' ').first;
             final ok = row.startsWith('$name Available'),
-                missing = row.startsWith('$name Missing');
+                missing = row.startsWith('$name Missing'),
+                optional = row.startsWith('$name Optional');
             final color = ok
                 ? colors(c).primary
                 : missing
                 ? colors(c).error
-                : Colors.orange;
+                : colors(c).onSurfaceVariant;
             return ListTile(
               contentPadding: EdgeInsets.zero,
               leading: Icon(
@@ -34,15 +65,20 @@ class DoctorReport extends StatelessWidget {
                     ? Icons.check_circle
                     : missing
                     ? Icons.cancel
+                    : optional
+                    ? Icons.remove_circle_outline
                     : Icons.info,
                 color: color,
               ),
               title: Text(
                 const {
-                      'Nvenc': 'NVENC',
-                      'Amf': 'AMF',
-                      'Qsv': 'QSV',
-                      'VaApi': 'VA-API',
+                      ..._hardwareCodecs,
+                      'Software': 'Программный H.264',
+                      'TabletDisplay': 'Управление вторым экраном',
+                      'VirtualDisplay': 'Виртуальный дисплей',
+                      'VirtualAudio': 'Виртуальный звук',
+                      'AudioCodec': 'Звуковой кодек',
+                      'GamepadBackend': 'Виртуальный геймпад',
                       'NatType': 'NAT',
                     }[name] ??
                     name,
@@ -53,6 +89,7 @@ class DoctorReport extends StatelessWidget {
                     .trim()
                     .replaceFirst('Available("', '')
                     .replaceFirst('Missing("', '')
+                    .replaceFirst('Optional("', 'Дополнительно • недоступно — ')
                     .replaceFirst('Inconclusive("', '')
                     .replaceFirst(RegExp(r'"\)$'), ''),
               ),
@@ -87,7 +124,10 @@ class _DoctorState extends State<DoctorScreen> {
   @override
   Widget build(BuildContext c) => FlowPage([
     Panel(heading: 'wd-doctor', icon: Icons.health_and_safety_outlined, [
-      field('STUN • host:port (необязательно)', stun, (v) => stun = v),
+      field('STUN • авто или host:port', stun, (v) => stun = v),
+      const Text(
+        'Автопроверка обращается к Google и Cloudflare. Чтобы отключить её, введите off.',
+      ),
       gap,
       FilledButton.icon(
         icon: const Icon(Icons.play_arrow),

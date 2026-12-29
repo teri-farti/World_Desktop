@@ -56,8 +56,20 @@ impl Pair {
         })
     }
     fn validate(&self) -> io::Result<()> {
-        for (i, id) in self.endpoints().iter().enumerate() {
-            unsafe { check(wd_endpoint(wide(id).as_ptr(), i == 2))? }
+        for (role, id, mic) in [
+            ("App playback", &self.sink, false),
+            ("Microphone injection", &self.inject, false),
+            ("Microphone capture", &self.source, true),
+        ] {
+            unsafe { check(wd_endpoint(wide(id).as_ptr(), mic)) }.map_err(|err| {
+                if err.raw_os_error() == Some(0x80070005u32 as i32) {
+                    io::Error::other(format!(
+                        "{role}: access denied. Check that the cable is not a Windows default or default communications device."
+                    ))
+                } else {
+                    io::Error::other(format!("{role}: {err}"))
+                }
+            })?;
         }
         Ok(())
     }
@@ -66,19 +78,40 @@ static BUSY: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 pub struct Cable(Pair);
 impl Cable {
     pub fn reserve() -> io::Result<Self> {
-        let config = std::env::var("WD_AUDIO_DEVICES").map_err(|_| {
-            io::Error::other("WD_AUDIO_DEVICES: no virtual audio endpoints configured")
-        })?;
+        // An explicit host configuration always wins, even if malformed.
+        let config = match std::env::var("WD_AUDIO_DEVICES") {
+            Ok(config) => config,
+            Err(std::env::VarError::NotPresent) => {
+                let path = std::env::current_exe()?
+                    .with_file_name("extras")
+                    .join("audio-devices.json");
+                std::fs::read_to_string(path).map_err(|e| {
+                    if e.kind() == io::ErrorKind::NotFound {
+                        io::Error::other(
+                            "Configure two virtual cables in Setup or WD_AUDIO_DEVICES",
+                        )
+                    } else {
+                        e
+                    }
+                })?
+            }
+            Err(e) => return Err(io::Error::new(io::ErrorKind::InvalidData, e)),
+        };
         let pairs: Vec<Pair> = serde_json::from_str(&config)?;
         let mut busy = BUSY.lock().map_err(|_| io::ErrorKind::BrokenPipe)?;
+        let mut failure = None;
         for p in pairs {
-            if !p.available(&busy) || p.validate().is_err() {
+            if !p.available(&busy) {
+                continue;
+            }
+            if let Err(err) = p.validate() {
+                failure.get_or_insert(err);
                 continue;
             }
             busy.extend(p.endpoints().map(str::to_lowercase));
             return Ok(Self(p));
         }
-        Err(io::Error::other("No free WASAPI virtual cable pair"))
+        Err(failure.unwrap_or_else(|| io::Error::other("No free WASAPI virtual cable pair")))
     }
     pub fn capture(&self) -> Port {
         Port::Loopback(self.0.sink.clone())

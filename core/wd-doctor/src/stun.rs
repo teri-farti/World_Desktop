@@ -12,6 +12,11 @@ pub enum Nat {
     Unknown,
 }
 const COOKIE: u32 = 0x2112a442;
+const DEFAULTS: [&str; 2] = ["stun.l.google.com:19302", "stun.cloudflare.com:3478"];
+
+pub fn automatic() -> io::Result<Nat> {
+    probe(DEFAULTS[0], Some(DEFAULTS[1])).or_else(|_| discover(DEFAULTS[1]))
+}
 fn bad() -> io::Error {
     io::ErrorKind::InvalidData.into()
 }
@@ -75,11 +80,16 @@ fn bind(
     parse(&b[..n], &tx)
 }
 pub fn discover(uri: &str) -> io::Result<Nat> {
-    let server = uri
-        .trim_start_matches("stun:")
+    probe(uri, None)
+}
+fn resolve(uri: &str) -> io::Result<SocketAddr> {
+    uri.trim_start_matches("stun:")
         .to_socket_addrs()?
         .find(SocketAddr::is_ipv4)
-        .ok_or_else(bad)?;
+        .ok_or_else(bad)
+}
+fn probe(uri: &str, fallback: Option<&str>) -> io::Result<Nat> {
+    let server = resolve(uri)?;
     let probe = UdpSocket::bind("0.0.0.0:0")?;
     probe.connect(server)?;
     let s = UdpSocket::bind((probe.local_addr()?.ip(), 0))?;
@@ -89,6 +99,15 @@ pub fn discover(uri: &str) -> io::Result<Nat> {
         return Ok(Nat::Open);
     }
     let Some(other) = other else {
+        // Compare mappings on the same socket. Equal mappings alone cannot
+        // establish how the NAT filters incoming packets.
+        if let Some(second) = fallback {
+            if let Ok((addr, _)) = resolve(second).and_then(|dest| bind(&s, dest, None)) {
+                if addr != mapped {
+                    return Ok(Nat::Symmetric);
+                }
+            }
+        }
         return Ok(Nat::Unknown);
     };
     let same_scope = match (server, other) {
@@ -115,6 +134,18 @@ pub fn discover(uri: &str) -> io::Result<Nat> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "contacts public STUN servers"]
+    fn public_stun() {
+        for server in DEFAULTS {
+            for _ in 0..3 {
+                let start = std::time::Instant::now();
+                let result = discover(server);
+                println!("{server} {result:?} {:?}", start.elapsed());
+            }
+        }
+        println!("Automatic: {:?}", automatic().unwrap());
+    }
     #[test]
     fn incomplete_stun_attributes_are_rejected() {
         let mut reply = vec![1, 1, 0, 0];
