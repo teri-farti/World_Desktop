@@ -9,13 +9,13 @@
 ![Windows 10/11](https://img.shields.io/badge/Windows%2010%2F11-0078D6?style=flat&logo=windows&logoColor=white)
 ![Linux](https://img.shields.io/badge/Linux-333333?style=flat&logo=linux&logoColor=white)
 ![Android](https://img.shields.io/badge/Android-3DDC84?style=flat&logo=android&logoColor=white)
-[![Release v1.2.0](https://img.shields.io/badge/Release%20v1.2.0-brightgreen?style=flat)](https://github.com/teri-farti/World_Desktop/releases/tag/v1.2.0)
+[![Release v1.2.1](https://img.shields.io/badge/Release%20v1.2.1-brightgreen?style=flat)](https://github.com/teri-farti/World_Desktop/releases/tag/v1.2.1)
 
 Cross-platform, ultra-low-latency remote desktop, game/application streaming, **Virtual Couch Co-op**, **Second Monitor / Graphics Tablet**, and isolated **Multi-Seat Virtual Workspaces** for **Windows**, **Linux**, and **Android**. Built with a high-performance **Rust** core, a **Zero-Knowledge** signaling server, and a **Flutter** UI.
 
 ---
 
-**[Download World Desktop v1.2.0](https://github.com/teri-farti/World_Desktop/releases/tag/v1.2.0)** · [What's new](CHANGELOG.md)
+**[Download World Desktop v1.2.1](https://github.com/teri-farti/World_Desktop/releases/tag/v1.2.1)** · [What's new](CHANGELOG.md)
 
 Rust implements authenticated peer connections, encrypted signaling, local audit, media and input adapters. The [Flutter application](app/README.md) connects to wd-ffi and includes Android, Windows and Linux runners. The feature list below describes the product roadmap. Read the [runtime guide and current limits](docs/RUNTIME.md) before testing with other people. [Audio setup](docs/AUDIO.md) covers device requirements, permissions and the v2 protocol. End-to-end latency and device compatibility need hardware validation.
 
@@ -25,9 +25,9 @@ Rust implements authenticated peer connections, encrypted signaling, local audit
 
 | Platform | Download and setup |
 | --- | --- |
-| Windows x64 | [Setup](https://github.com/teri-farti/World_Desktop/releases/download/v1.2.0/WorldDesktop-1.2.0-windows-x64-setup.exe) or [portable ZIP](https://github.com/teri-farti/World_Desktop/releases/download/v1.2.0/WorldDesktop-1.2.0-windows-x64-portable.zip). Extract the entire ZIP into a writable folder. Both builds include FFmpeg and the Visual C++ runtime. |
-| Linux | Ubuntu 24.04 [amd64](https://github.com/teri-farti/World_Desktop/releases/download/v1.2.0/world-desktop-1.2.0-amd64.deb) or [arm64](https://github.com/teri-farti/World_Desktop/releases/download/v1.2.0/world-desktop-1.2.0-arm64.deb). Run `sudo apt install ./world-desktop-1.2.0-$(dpkg --print-architecture).deb`. [AppImages](https://github.com/teri-farti/World_Desktop/releases/tag/v1.2.0) offer dependency setup on apt desktops with polkit. |
-| Android 11+ client | [ARM64 APK](https://github.com/teri-farti/World_Desktop/releases/download/v1.2.0/WorldDesktop-1.2.0-android-arm64-v8a.apk) or [ARMv7 APK](https://github.com/teri-farti/World_Desktop/releases/download/v1.2.0/WorldDesktop-1.2.0-android-armeabi-v7a.apk). Native libraries are included. |
+| Windows x64 | [Setup](https://github.com/teri-farti/World_Desktop/releases/download/v1.2.1/WorldDesktop-1.2.1-windows-x64-setup.exe) or [portable ZIP](https://github.com/teri-farti/World_Desktop/releases/download/v1.2.1/WorldDesktop-1.2.1-windows-x64-portable.zip). Extract the entire ZIP into a writable folder. Both builds include FFmpeg and the Visual C++ runtime. |
+| Linux | Ubuntu 24.04 [amd64](https://github.com/teri-farti/World_Desktop/releases/download/v1.2.1/world-desktop-1.2.1-amd64.deb) or [arm64](https://github.com/teri-farti/World_Desktop/releases/download/v1.2.1/world-desktop-1.2.1-arm64.deb). Run `sudo apt install ./world-desktop-1.2.1-$(dpkg --print-architecture).deb`. [AppImages](https://github.com/teri-farti/World_Desktop/releases/tag/v1.2.1) offer dependency setup on apt desktops with polkit. |
+| Android 11+ client | [ARM64 APK](https://github.com/teri-farti/World_Desktop/releases/download/v1.2.1/WorldDesktop-1.2.1-android-arm64-v8a.apk) or [ARMv7 APK](https://github.com/teri-farti/World_Desktop/releases/download/v1.2.1/WorldDesktop-1.2.1-android-armeabi-v7a.apk). Native libraries are included. |
 
 For persistent access, exchange device cards and verify fingerprints on both sides. On the host, select **Contacts → Own devices → Permissions**, choose a screen and enable **Always allow without PIN**. Connect over TCP with **Trusted device**. Enable **Start at login** in Settings if needed. The current UI is in Russian.
 
