@@ -9,13 +9,13 @@
 ![Windows 10/11](https://img.shields.io/badge/Windows%2010%2F11-0078D6?style=flat&logo=windows&logoColor=white)
 ![Linux](https://img.shields.io/badge/Linux-333333?style=flat&logo=linux&logoColor=white)
 ![Android](https://img.shields.io/badge/Android-3DDC84?style=flat&logo=android&logoColor=white)
-[![Release v1.3.0](https://img.shields.io/badge/Release%20v1.3.0-brightgreen?style=flat)](https://github.com/teri-farti/World_Desktop/releases/tag/v1.3.0)
+[![Release v1.4.0](https://img.shields.io/badge/Release%20v1.4.0-brightgreen?style=flat)](https://github.com/teri-farti/World_Desktop/releases/tag/v1.4.0)
 
 Cross-platform, ultra-low-latency remote desktop, game/application streaming, **Virtual Couch Co-op**, **Second Monitor / Graphics Tablet**, and isolated **Multi-Seat Virtual Workspaces** for **Windows**, **Linux**, and **Android**. Built with a high-performance **Rust** core, a **Zero-Knowledge** signaling server, and a **Flutter** UI.
 
 ---
 
-**[Download World Desktop v1.3.0](https://github.com/teri-farti/World_Desktop/releases/tag/v1.3.0)** · [What's new](CHANGELOG.md)
+**[Download World Desktop v1.4.0](https://github.com/teri-farti/World_Desktop/releases/tag/v1.4.0)** · [What's new](CHANGELOG.md)
 
 Rust implements authenticated peer connections, encrypted signaling, local audit, media and input adapters. The [Flutter application](app/README.md) connects to wd-ffi and includes Android, Windows and Linux runners. The feature list below describes the product roadmap. Read the [runtime guide and current limits](docs/RUNTIME.md) before testing with other people. [Audio setup](docs/AUDIO.md) covers device requirements, permissions and the v2 protocol. End-to-end latency and device compatibility need hardware validation.
 
@@ -25,18 +25,23 @@ Rust implements authenticated peer connections, encrypted signaling, local audit
 
 | Platform | Download and setup |
 | --- | --- |
-| Windows x64 | [Setup](https://github.com/teri-farti/World_Desktop/releases/download/v1.3.0/WorldDesktop-1.3.0-windows-x64-setup.exe) or [portable ZIP](https://github.com/teri-farti/World_Desktop/releases/download/v1.3.0/WorldDesktop-1.3.0-windows-x64-portable.zip). Extract the entire ZIP into a writable folder. Both builds include FFmpeg and the Visual C++ runtime. |
-| Linux | Ubuntu 24.04 [amd64](https://github.com/teri-farti/World_Desktop/releases/download/v1.3.0/world-desktop-1.3.0-amd64.deb) or [arm64](https://github.com/teri-farti/World_Desktop/releases/download/v1.3.0/world-desktop-1.3.0-arm64.deb). Run `sudo apt install ./world-desktop-1.3.0-$(dpkg --print-architecture).deb`. [AppImages](https://github.com/teri-farti/World_Desktop/releases/tag/v1.3.0) offer dependency setup on apt desktops with polkit. |
-| Android 11+ client | [ARM64 APK](https://github.com/teri-farti/World_Desktop/releases/download/v1.3.0/WorldDesktop-1.3.0-android-arm64-v8a.apk) or [ARMv7 APK](https://github.com/teri-farti/World_Desktop/releases/download/v1.3.0/WorldDesktop-1.3.0-android-armeabi-v7a.apk). Native libraries are included. |
+| Windows x64 | [Setup](https://github.com/teri-farti/World_Desktop/releases/download/v1.4.0/WorldDesktop-1.4.0-windows-x64-setup.exe) or [portable ZIP](https://github.com/teri-farti/World_Desktop/releases/download/v1.4.0/WorldDesktop-1.4.0-windows-x64-portable.zip). Extract the entire ZIP into a writable folder. Both builds include FFmpeg and the Visual C++ runtime. |
+| Linux | Ubuntu 24.04 [amd64](https://github.com/teri-farti/World_Desktop/releases/download/v1.4.0/world-desktop-1.4.0-amd64.deb) or [arm64](https://github.com/teri-farti/World_Desktop/releases/download/v1.4.0/world-desktop-1.4.0-arm64.deb). Run `sudo apt install ./world-desktop-1.4.0-$(dpkg --print-architecture).deb`. [AppImages](https://github.com/teri-farti/World_Desktop/releases/tag/v1.4.0) offer dependency setup on apt desktops with polkit. |
+| Android 11+ client | [ARM64 APK](https://github.com/teri-farti/World_Desktop/releases/download/v1.4.0/WorldDesktop-1.4.0-android-arm64-v8a.apk) or [ARMv7 APK](https://github.com/teri-farti/World_Desktop/releases/download/v1.4.0/WorldDesktop-1.4.0-android-armeabi-v7a.apk). Native libraries are included. |
 
 For persistent access, exchange device cards and verify fingerprints on both sides. On the host, select **Contacts → Own devices → Permissions**, choose a screen and enable **Always allow without PIN**. Connect over TCP with **Trusted device**. Enable **Start at login** in Settings if needed. The current UI is in Russian.
 
 ### Свои устройства без PIN
 
-1. На обоих устройствах откройте **Подключение → Ключ и отпечаток → Добавить в контакты**. Сканируйте QR внешней камерой или скопируйте карточку. В **Контакты → Мои устройства → Добавить** вставьте карточку другого устройства либо введите его ID и публичный ключ. Независимо сверьте отпечатки перед подтверждением.
-2. На ПК запустите хост. В **Контакты → Мои устройства → Права** выберите физический экран и включите **Всегда разрешать без PIN**. Чтобы управлять Windows без человека рядом с ПК, включите **Управлять сразу при подключении**. Эта настройка включает мышь и клавиатуру. Убедитесь, что доверяете владельцу телефона. Выберите отдельный TCP-порт для каждого устройства.
-3. Для доступа через интернет установите [Tailscale](https://tailscale.com/download) на оба устройства, войдите в один аккаунт и отметьте **Tailscale** в установщике Windows. В правах контакта нажмите **Подставить адрес Tailscale → Применить**. На телефоне выберите контакт, TCP и **Доверенное устройство**, введите показанный адрес ПК вида `100.x.x.x:7777` и нажмите **Подключиться**. Адрес сохранится после успешного входа. Для локальной сети вместо Tailscale используйте IP сетевой карты ПК, например `192.168.1.20:7777`. Доступ без автоуправления начинается с наблюдения.
-4. Чтобы ПК был доступен после перезагрузки, включите **Настройки → Запускать при входе в систему**. Приложение начнёт принимать подключения после входа пользователя, когда доступно хранилище ключей. ПК должен быть включён, а приложение открыто. На Linux используйте один способ автозапуска, без дублирующей службы systemd.
+1. **На всех трёх устройствах** установите World Desktop 1.4.0. Для подключения через интернет войдите в один аккаунт [Tailscale](https://tailscale.com/download) на каждом устройстве. В установщике Windows отметьте **Tailscale**. Проброс портов на роутере не нужен.
+2. **На основном ПК** нажмите **Начать настройку → Принимать подключения → Tailscale → Создать код ПК**. Оставьте окно открытым. Для работы только дома можно выбрать домашнюю сеть.
+3. **На телефоне** выберите **Начать настройку → Подключиться к ПК**. Вставьте код с ПК, например скопировав текст QR с помощью камеры. Сверьте отпечаток с экраном ПК и отправьте запрос. Код действует пять минут и принимает один ответ.
+4. **На основном ПК** выберите монитор. Для управления Windows включите **Управлять без подтверждения**. По желанию добавьте звук, файлы и запуск при входе. Нажмите **Разрешить управление** и сверьте отпечаток телефона. Когда увидите **Приём открыт**, нажмите **Подключиться** на телефоне.
+5. **Для второго ПК** нажмите **Добавить устройство** на основном ПК и повторите шаги 2–4 с новым кодом. В следующий раз нажмите имя ПК в **Моих устройствах**. Для доступа в обратную сторону поменяйте роли и повторите настройку.
+
+**Как включить ПК удалённо.** Откройте **Как включить ПК** на главном экране. Для пробуждения через интернет оставьте второй ПК включённым в той же домашней сети. Подключите к нему телефон как своё устройство с управлением. В правах телефона на втором ПК сохраните MAC проводной карты основного ПК. На телефоне подключитесь ко второму ПК и нажмите **Разбудить другой ПК**. Для проверки заранее усыпите основной ПК и отключите Wi-Fi на телефоне.
+
+Пробуждение зависит от Wake-on-LAN на сетевой карте и настроек BIOS. После перезагрузки требуется вход в Windows. Защищённый экран и UAC недоступны. На Linux выберите один способ автозапуска без дублирующей службы systemd.
 
 **Отозвать доступ** можно в карточке контакта. Это закроет приём и текущий сеанс. Смена ключа, группы или удаление контакта также сбрасывает допуск. **Остановить все сеансы** действует до следующего запуска хоста. Имя экрана должно оставаться уникальным. После изменения конфигурации мониторов проверьте выбор заново. Для окон, временных столов, PIN и приглашений разрешения остаются временными.
 

@@ -10,6 +10,7 @@ import '../ffi/engine.dart';
 import '../ffi/generated/api.dart' as api;
 import '../../features/session/session.dart';
 import 'permissions.dart';
+import 'pairing.dart';
 import 'preferences.dart';
 import 'startup.dart';
 
@@ -152,6 +153,64 @@ class Desktop extends Cubit<int> {
   final tickets = <Ticket>[];
   final policies = <String, Map<String, bool>>{};
   final mac = <String, String>{};
+  int get availablePort => availablePortAfter(null);
+  int availablePortAfter(int? occupied) => nextPort([
+    if (occupied != null) ':$occupied',
+    for (final peer in saved) peer['access']['address'] as String,
+    for (final listener in listeners.values)
+      if (listener['address'] is String) listener['address'] as String,
+  ]);
+  Future<void> openPeer(String id) async {
+    if (busy) return;
+    selectPeer(id);
+    final activeIndex = streams.values.toList().indexWhere((s) => s.peer == id);
+    if (activeIndex >= 0) {
+      active = activeIndex;
+      go(2);
+      return;
+    }
+    go(0);
+    if (address.isEmpty) {
+      notify(
+        'Укажите адрес ПК в форме подключения или добавьте его через мастер.',
+      );
+    } else if (connected) {
+      await connect();
+    }
+  }
+
+  Future<void> saveOwner({
+    required String id,
+    required Source source,
+    required Map<String, bool> flags,
+    required String address,
+    required bool automatic,
+    String? wakeTarget,
+  }) async {
+    final target = wakeTarget?.trim() ?? '';
+    if (target.isNotEmpty && normalizeMac(target) == null) {
+      throw const FormatException(
+        'Проверьте MAC-адрес. Пример — 02-11-22-33-44-55.',
+      );
+    }
+    final rights = {...flags, 'wake': target.isNotEmpty};
+    await api.saveAccess(
+      deviceId: id,
+      scope: source.scope(rights),
+      address: address,
+      autoControl:
+          Platform.isWindows &&
+          automatic &&
+          (flags['mouse'] == true || flags['keyboard'] == true),
+      wakeTarget: normalizeMac(target),
+    );
+    autoAccept.remove(id);
+    reopen.removeWhere((_, v) => v.peer == id);
+    policies[id] = rights;
+    await reloadContacts();
+    await startSaved(id);
+  }
+
   final sleeping = <String>{};
   final autoAccept = <String>{};
   final reopen = <String, ({String peer, String address, String link})>{};
@@ -258,6 +317,9 @@ class Desktop extends Cubit<int> {
     endpoints
       ..clear()
       ..addAll(prefs.endpoints);
+    mac
+      ..clear()
+      ..addAll(prefs.mac);
     update();
   }
 
@@ -279,6 +341,7 @@ class Desktop extends Cubit<int> {
       pen,
       layout,
       Map.of(endpoints),
+      Map.of(mac),
     );
     return _writing = _writing.then((_) => run(() => prefs.write(path)));
   }
@@ -476,6 +539,14 @@ class Desktop extends Cubit<int> {
 
   Future<void> handle(Json e) async {
     if (isClosed) return;
+    if (e['wake_sent'] != null) {
+      notify(
+        e['wake_sent'] == true
+            ? 'Второй ПК отправил сигнал. Дождитесь запуска и подключитесь к основному ПК.'
+            : 'Пробуждение отклонено. Проверьте права или повторите через 10 секунд.',
+      );
+      return;
+    }
     final String? sid = e['session'];
     if (e.containsKey('key')) {
       reviews.add(e);

@@ -70,13 +70,13 @@ try {
     if ($LASTEXITCODE) { throw 'Application ACL setup failed' }
     if ($Firewall) {
         $app = Join-Path $PSScriptRoot 'world_desktop.exe'
-        New-NetFirewallRule -Name WorldDesktop-TCP -DisplayName 'World Desktop TCP' -Program $app -Profile Private -Protocol TCP -LocalPort 7777 -RemoteAddress LocalSubnet -Direction Inbound -Action Allow
+        New-NetFirewallRule -Name WorldDesktop-TCP -DisplayName 'World Desktop TCP' -Program $app -Profile Private -Protocol TCP -LocalPort 7777,7778 -RemoteAddress LocalSubnet -Direction Inbound -Action Allow
         New-NetFirewallRule -Name WorldDesktop-QUIC -DisplayName 'World Desktop QUIC' -Program $app -Profile Private -Protocol UDP -LocalPort 7777 -RemoteAddress LocalSubnet -Direction Inbound -Action Allow
         New-NetFirewallRule -Name WorldDesktop-Wake -DisplayName 'World Desktop Wake' -Program $app -Profile Private -Protocol UDP -RemotePort 9 -Direction Outbound -Action Allow
     }
     if ($Tailscale) {
         $app = Join-Path $PSScriptRoot 'world_desktop.exe'
-        New-NetFirewallRule -Name WorldDesktop-Tailscale -DisplayName 'World Desktop Tailscale' -Program $app -InterfaceAlias 'Tailscale' -Protocol TCP -LocalPort 7777 -RemoteAddress '100.64.0.0/10' -Direction Inbound -Action Allow
+        New-NetFirewallRule -Name WorldDesktop-Tailscale -DisplayName 'World Desktop Tailscale' -Program $app -InterfaceAlias 'Tailscale' -Protocol TCP -LocalPort 7777,7778 -RemoteAddress '100.64.0.0/10' -Direction Inbound -Action Allow
     }
     if ($Service -and !$Silent -and !(Get-Service WorldDesktopHost -ErrorAction SilentlyContinue)) {
         $file = Select-SignedPackage 'Select SCM-compatible WorldDesktopHost service' 'Service|*.exe'

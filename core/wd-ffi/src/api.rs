@@ -77,7 +77,7 @@ pub fn accounts() -> Result<String, String> {
         .map(|c| {
             let access = trust.saved_access(c).map_err(error)?;
             Ok::<_, String>(json!({
-                "access": access.map(|a| json!({"address":a.address, "monitor":a.monitor,"permissions":a.permissions,"auto_control":a.auto_control})),
+                "access": access.map(|a| json!({"address":a.address, "monitor":a.monitor,"permissions":a.permissions,"auto_control":a.auto_control,"wake_target":a.wake_target.map(hex::encode)})),
                 "account": c.account,
                 "device_id": hex::encode(c.device.0),
                 "fingerprint": hex::encode(c.fingerprint.0),
@@ -93,6 +93,7 @@ pub fn save_access(
     scope: Option<String>,
     address: String,
     auto_control: bool,
+    wake_target: Option<String>,
 ) -> Result<(), String> {
     let id = DeviceId(bytes(&device_id)?);
     let mut trust = TRUST.lock().map_err(error)?;
@@ -132,6 +133,9 @@ pub fn save_access(
             monitor,
             permissions: scope.permissions,
             auto_control,
+            wake_target: wake_target
+                .map(|value| bytes(&value.replace([':', '-'], "")))
+                .transpose()?,
         })
     } else {
         None
@@ -345,6 +349,10 @@ pub fn audit(index: u64, count: u32) -> Result<String, String> {
         changed();
     }
     result
+}
+/// The remote host resolves its own pre-approved MAC. No address is supplied by the caller.
+pub fn wake_via_host(session_id: String) -> Result<(), String> {
+    send(SessionId(bytes(&session_id)?), Message::Wake([0; 6]))
 }
 pub fn wake_lan(mac: String) -> Result<(), String> {
     wd_net::wake_lan(

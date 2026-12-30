@@ -81,9 +81,11 @@ mod tests {
             permissions: wd_protocol::Permissions {
                 keyboard: true,
                 mouse: true,
+                wake: true,
                 ..Default::default()
             },
             auto_control: true,
+            wake_target: Some([2, 1, 2, 3, 4, 5]),
         };
         assert_eq!(
             trust.save_access(id, Some(access.clone())),
@@ -96,6 +98,27 @@ mod tests {
             Err(Error::Untrusted)
         );
         let own = trust.remember(id, "phone".into(), Tier::OwnDevice).unwrap();
+        let mut v2 = b"WD2".to_vec();
+        v2.extend(
+            wd_protocol::encode(&Some((
+                id,
+                fp,
+                "panel",
+                access.address,
+                &access.permissions,
+                true,
+            )))
+            .unwrap(),
+        );
+        trust
+            .0
+            .save(&format!("own-access-v1-{}", hex::encode(id.0)), &v2)
+            .unwrap();
+        let restored = trust.saved_access(&own).unwrap().unwrap();
+        assert!(restored.auto_control && restored.wake_target.is_none());
+        let mut invalid = access.clone();
+        invalid.wake_target = Some([255; 6]);
+        assert_eq!(trust.save_access(id, Some(invalid)), Err(Error::Untrusted));
         let legacy = wd_protocol::encode(&Some((
             id,
             fp,

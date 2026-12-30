@@ -570,6 +570,13 @@ class _StreamState extends State<StreamViewport> {
                 },
               ),
               badge(live.control ? live.slot ?? 'Управление' : 'Наблюдатель'),
+              if (live.control && live.permissions['wake'] == true)
+                TextButton.icon(
+                  icon: const Icon(Icons.power_settings_new),
+                  label: const Text('Разбудить другой ПК'),
+                  onPressed: () =>
+                      app.run(() => api.wakeViaHost(sessionId: live.id)),
+                ),
               if (input &&
                   physical &&
                   live.permissions['keyboard'] == true) ...[

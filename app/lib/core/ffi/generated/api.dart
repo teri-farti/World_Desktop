@@ -55,11 +55,13 @@ Future<void> saveAccess({
   String? scope,
   required String address,
   required bool autoControl,
+  String? wakeTarget,
 }) => RustLib.instance.api.crateApiSaveAccess(
   deviceId: deviceId,
   scope: scope,
   address: address,
   autoControl: autoControl,
+  wakeTarget: wakeTarget,
 );
 
 Future<String> listenSaved({required String deviceId, required String video}) =>
@@ -180,6 +182,10 @@ Future<void> swapGamepadSlots({required int slotA, required int slotB}) =>
 
 Future<String> audit({required BigInt index, required int count}) =>
     RustLib.instance.api.crateApiAudit(index: index, count: count);
+
+/// The remote host resolves its own pre-approved MAC. No address is supplied by the caller.
+Future<void> wakeViaHost({required String sessionId}) =>
+    RustLib.instance.api.crateApiWakeViaHost(sessionId: sessionId);
 
 Future<void> wakeLan({required String mac}) =>
     RustLib.instance.api.crateApiWakeLan(mac: mac);

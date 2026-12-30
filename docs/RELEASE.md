@@ -11,11 +11,11 @@ cargo install flutter_rust_bridge_codegen --version 2.11.1 --locked
 
 ## Windows x64
 
-Для проверки интернет-доступа войдите в Tailscale до установки и отметьте задачу Tailscale в мастере. Правило WorldDesktop-Tailscale ограничено исполняемым файлом, интерфейсом Tailscale, диапазоном 100.64.0.0/10 и TCP 7777. Проверьте подключение Android через мобильную сеть, отзыв управления и удаление правила при деинсталляции.
+Для проверки интернет-доступа войдите в Tailscale до установки и отметьте задачу Tailscale в мастере. Правило WorldDesktop-Tailscale ограничено исполняемым файлом, интерфейсом Tailscale, диапазоном 100.64.0.0/10 и TCP 7777 и 7778. Создайте два кода по очереди, сверьте оба отпечатка и проверьте повторное подключение телефона и второго ПК после перезапуска. Проверьте подключение Android через мобильную сеть, отзыв управления и удаление правила при деинсталляции.
 
 Установите Visual Studio 2022 с Desktop development with C++, Windows SDK, C++ CMake tools, Inno Setup 6 и автономный ffmpeg.exe в PATH. Если менеджер пакетов подставляет программу запуска, задайте `WD_FFMPEG` с полным путём к автономному ffmpeg.exe. Для нестандартного каталога задайте WD_CRT_DIR с DLL Microsoft.VC143.CRT x64. При нескольких установках VS задайте `$env:CMAKE_GENERATOR='Visual Studio 17 2022'` перед первой сборкой. Если в rustup есть aarch64-pc-windows-msvc, нужен и MSVC ARM64 для cargo check. Инсталлятор и ZIP предназначены для x64.
 
-Запустите `pwsh -File scripts/build.ps1 windows`. В чистой VM проверьте установку, запуск и удаление. Для частной сети мастер предлагает входящие TCP и UDP 7777 с локальной подсети и исходящий UDP 9. Пробуждение также требует поддержки сетевой карты и прошивки. Для другого порта измените правило. Установщик ограничивает запись в каталог программы администраторами и SYSTEM. Отдельные профили AppContainer создаёт ядро при запуске гостя.
+Запустите `pwsh -File scripts/build.ps1 windows`. В чистой VM проверьте установку, запуск и удаление. Для частной сети мастер предлагает входящие TCP 7777 и 7778, UDP 7777 с локальной подсети и исходящий UDP 9. Пробуждение также требует поддержки сетевой карты и прошивки. Для другого порта измените правило. Установщик ограничивает запись в каталог программы администраторами и SYSTEM. Отдельные профили AppContainer создаёт ядро при запуске гостя.
 
 Сборка и мастер запускают `wd-doctor --check-runtime` для проверки программного H.264 и Opus. По умолчанию мастер проверяет SHA-256 [пяти пакетов](../packaging/windows/download.ps1), запускает `adb version` и предлагает подписанные установщики недостающих драйверов. Подтвердите установку нужных компонентов и выделение [виртуальных кабелей](AUDIO.md). [Parsec VDD](../drivers/windows-vdd/README.md) работает без отдельной CLI. Для повторной загрузки или завершения настройки звука после перезагрузки откройте «Пуск → World Desktop - Components». Ошибки загрузки сохраняются в `extras/errors.log`. В тихом режиме драйверы не запускаются, код 10 означает сбой настройки. Переносимая версия запускает только загрузчик при первом старте.
 
@@ -29,7 +29,7 @@ cargo install flutter_rust_bridge_codegen --version 2.11.1 --locked
 sudo apt install build-essential clang cmake ninja-build pkg-config libgtk-3-dev libepoxy-dev libx11-dev libavcodec-dev libavutil-dev libdrm-dev libopus-dev libpipewire-0.3-dev dpkg-dev ffmpeg
 # Установите appimagetool под архитектуру хоста в PATH.
 bash scripts/build.sh linux
-sudo apt install ./dist/world-desktop-1.3.0-$(dpkg --print-architecture).deb
+sudo apt install ./dist/world-desktop-1.4.0-$(dpkg --print-architecture).deb
 sudo usermod -aG wd-input,render "$USER"
 ```
 

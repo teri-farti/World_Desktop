@@ -682,6 +682,19 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
             },
         )
     }
+    /// Only a live controlling owner can use a preconfigured LAN relay.
+    pub fn wake_saved(&mut self, id: SessionId, permitted: Option<[u8; 6]>) -> Result<(), Error> {
+        let session = self.current(id)?;
+        if session.tier != Tier::OwnDevice
+            || !matches!(session.scope.target, Target::Physical(_))
+            || !self.links[&id].controlling
+        {
+            return Err(Unauthorized);
+        }
+        let mac = permitted.ok_or(Unauthorized)?;
+        self.wake(id, Signal::Wake(mac), mac)
+    }
+
     pub fn wake(&mut self, id: SessionId, signal: Signal, permitted: [u8; 6]) -> Result<(), Error> {
         if !self.current(id)?.scope.permissions.wake || signal != Signal::Wake(permitted) {
             return Err(Unauthorized);

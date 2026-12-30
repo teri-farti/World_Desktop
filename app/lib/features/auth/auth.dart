@@ -7,6 +7,7 @@ import '../../core/ffi/generated/api.dart' as api;
 import '../../core/theme/theme.dart';
 import '../contacts/contacts.dart';
 import '../doctor/doctor_screen.dart';
+import 'setup_guide.dart';
 
 Future<bool> verify(
   BuildContext context,
@@ -32,7 +33,10 @@ Future<bool> verify(
   app.policies.remove(id);
   app.autoAccept.remove(id);
   app.reopen.removeWhere((_, v) => v.peer == id);
-  app.notify('Ключ сохранён. Повторите приём и подключение.');
+  app.endpoints.remove(id);
+  app.mac.remove(id);
+  app.savePreferences();
+  app.notify('Ключ устройства сохранён.');
   return true;
 }
 
@@ -520,6 +524,7 @@ class _HomeState extends State<Home> {
       ]);
   @override
   Widget build(BuildContext c) => FlowPage([
+    if (a.failure == null) SetupEntry(a, shortcuts: true),
     if (a.failure != null)
       Panel(heading: 'Не удалось запустить ядро', icon: Icons.error_outline, [
         SelectableText(a.failure!),
@@ -537,9 +542,12 @@ class _HomeState extends State<Home> {
             gap,
             if (box.maxWidth < 760) ...[dial(), gap],
             if (!Platform.isAndroid) ...[host(), gap],
-            if (a.contacts.isNotEmpty) ...[
+            if (a.contacts.any((p) => p['tier'] != 'OwnDevice')) ...[
               Panel(heading: 'Устройства и контакты', icon: Icons.devices, [
-                for (final contact in a.contacts.take(3))
+                for (final contact
+                    in a.contacts
+                        .where((p) => p['tier'] != 'OwnDevice')
+                        .take(3))
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: Icon(
@@ -551,9 +559,7 @@ class _HomeState extends State<Home> {
                     subtitle: Text(shortId(contact['device_id'])),
                     trailing: const Icon(Icons.arrow_forward),
                     onTap: () => setState(() {
-                      a.remote = contact['device_id'];
-                      a.method = 'paired';
-                      a.credential = '';
+                      a.selectPeer(contact['device_id']);
                       revision++;
                     }),
                   ),

@@ -108,7 +108,7 @@ class Access {
     'gamepad' => s.pad,
     'launch_app' => s.seat,
     'transfer_window' => s.virtual && tier != 'GuestById',
-    'wake' => !restricted,
+    'wake' => !restricted && s.kind != 'Physical',
     _ => true,
   };
   void toggle(String k, bool on) {

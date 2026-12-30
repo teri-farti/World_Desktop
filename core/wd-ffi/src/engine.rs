@@ -486,7 +486,7 @@ impl Incoming<'_> {
             tokio::select! {
                 biased;
                 _ = lifetime.changed() => Ok(()),
-                result = serve(id, &mut peer, link, config, || {
+                result = serve(id, &mut peer, link, config, self.access.and_then(|a| a.wake_target), || {
                     connection.as_ref().map(|c| network.sample(c))
                 }) => result,
             }
@@ -562,14 +562,45 @@ fn capture(
         abr: wd_net::Abr::new(profile).map_err(error)?,
     })
 }
+// Keep reading input while the FPS limiter holds the next video request.
+// Mux receives complete records. Only race the first record against the timer,
+// never interrupt an upload after its Begin record has been consumed.
+#[cfg(any(windows, target_os = "linux"))]
+async fn next_request(
+    peer: &mut Peer<wd_net::Mux>,
+    pending: &mut u8,
+    due: Instant,
+) -> ResultOf<Message> {
+    loop {
+        tokio::select! {
+            biased;
+            _ = tokio::time::sleep_until(due.into()), if *pending > 0 => {
+                *pending -= 1;
+                return Ok(Message::NextFrame);
+            }
+            message = peer.read() => match message.map_err(error)? {
+                Message::NextFrame | Message::RequestIdr => {
+                    if *pending >= 3 {
+                        return Err("Too many frame requests".into());
+                    }
+                    *pending += 1;
+                }
+                other => return Ok(other),
+            }
+        }
+    }
+}
+
 async fn serve(
     id: SessionId,
     peer: &mut Peer<wd_net::Mux>,
     audio: wd_session::AudioLink,
     config: StreamConfig,
+    wake_target: Option<[u8; 6]>,
     mut network: impl FnMut() -> Option<(u32, u32, u16)>,
 ) -> ResultOf<()> {
-    let scope = host(|h| Ok(h.current(id).map_err(error)?.scope.clone()))?;
+    let mut scope = host(|h| Ok(h.current(id).map_err(error)?.scope.clone()))?;
+    scope.permissions.wake &= wake_target.is_some();
     let target = scope.target;
     #[cfg(windows)]
     if let Target::Physical(monitor) = target {
@@ -715,6 +746,8 @@ async fn serve(
     let _audio = sound::serve(id, audio, target.clone(), origin)?;
     #[cfg(any(windows, target_os = "linux"))]
     let mut next_frame = Instant::now();
+    #[cfg(any(windows, target_os = "linux"))]
+    let mut pending = 0;
     #[cfg(target_os = "android")]
     let _ = (
         &config.profile,
@@ -723,20 +756,43 @@ async fn serve(
         config.fallback,
         &mut network,
     );
+    let mut last_wake = None::<Instant>;
     loop {
-        let next = tokio::time::timeout(
-            Duration::from_secs(15),
-            peer.read_for_host(|u| host(|h| h.permit_upload(id, u).map_err(error)).is_ok()),
-        )
+        let next = tokio::time::timeout(Duration::from_secs(15), async {
+            #[cfg(any(windows, target_os = "linux"))]
+            let first = next_request(peer, &mut pending, next_frame).await?;
+            #[cfg(not(any(windows, target_os = "linux")))]
+            let first = peer.read().await.map_err(error)?;
+            peer.finish_upload(first, |u| {
+                host(|h| h.permit_upload(id, u).map_err(error)).is_ok()
+            })
+            .await
+            .map_err(error)
+        })
         .await
-        .map_err(error)?
-        .map_err(error)?;
+        .map_err(error)??;
         if host(|h| h.current(id).map(|_| ()).map_err(error)).is_err() {
             return Ok(());
         }
         let result = match next {
             Message::Disconnect => return Ok(()),
             Message::Input(event) => host(|h| h.input(id, event).map_err(error)),
+            Message::Wake(request) => {
+                // Never use the caller's bytes as a destination. Zero is a request,
+                // 1 or 2 in the first byte acknowledges a send or refusal.
+                let result = if request != [0; 6]
+                    || last_wake.is_some_and(|t| t.elapsed() < Duration::from_secs(10))
+                {
+                    Err("Wake request denied".into())
+                } else {
+                    last_wake = Some(Instant::now());
+                    host(|h| h.wake_saved(id, wake_target).map_err(error))
+                };
+                let mut status = [0; 6];
+                status[0] = if result.is_ok() { 1 } else { 2 };
+                peer.send(&Message::Wake(status)).await.map_err(error)?;
+                result
+            }
             Message::Overlay(mark) => host(|h| {
                 h.observe(id, &mark).map_err(error)?;
                 if !matches!(mark, Spectator::RequestControl) {
@@ -837,7 +893,6 @@ async fn serve(
                     )?)
                 }
                 let p = pipeline.as_mut().ok_or("Capture unavailable")?;
-                tokio::time::sleep_until(next_frame.into()).await;
                 host(|h| h.current(id).map(|_| ()).map_err(error))?;
                 next_frame =
                     Instant::now() + Duration::from_secs_f64(1.0 / p.abr.profile().fps as f64);
@@ -1295,9 +1350,10 @@ async fn client_loop(
     let mut next_ping = tokio::time::Instant::now();
     let mut header = None;
     let mut outstanding = 0u8;
+    let mut waking = false;
     let mut deadline = tokio::time::Instant::now();
     loop {
-        let waiting = ping.is_some() || outstanding != 0;
+        let waiting = ping.is_some() || outstanding != 0 || waking;
         let request = tokio::select! {
             _ = tokio::time::sleep_until(deadline), if waiting => return Err("Video or heartbeat timed out".into()),
             _ = tokio::time::sleep_until(next_ping), if ping.is_none() => Request::Send(Message::Ping(wd_session::now_ms())),
@@ -1307,6 +1363,10 @@ async fn client_loop(
             },
             received = packet(peer, header.is_some()), if waiting => {
                 match received? {
+                    Packet::Header(Message::Wake(status)) if waking => {
+                        waking = false;
+                        emit(json!({"session":session, "wake_sent":status[0] == 1}));
+                    }
                     Packet::Header(Message::Pong(v)) => {
                         let Some((n,start)) = ping.take() else { return Err("Unexpected heartbeat".into()) };
                         if n != v { return Err("Heartbeat mismatch".into()); }
@@ -1369,6 +1429,8 @@ async fn client_loop(
                 outstanding += 1;
             }
             Message::Ping(n) => ping = Some((*n, Instant::now())),
+            Message::Wake(_) if waking => continue,
+            Message::Wake(_) => waking = true,
             _ => {}
         }
         if !waiting {
@@ -1430,16 +1492,30 @@ mod tests {
             };
             server.send(&Message::Pong(n)).await.unwrap();
             tx.send(Request::Send(Message::NextFrame)).await.unwrap();
-            assert!(matches!(server.read().await.unwrap(), Message::NextFrame));
+            let mut pending = 0;
             // Withhold the frame until the input arrives. A synchronous
             // request/response client cannot make progress here.
             tx.send(Request::Send(Message::Input(wd_input::Input::Wheel(120))))
                 .await
                 .unwrap();
             assert!(matches!(
-                server.read().await.unwrap(),
+                next_request(
+                    &mut server,
+                    &mut pending,
+                    Instant::now() + Duration::from_secs(5)
+                )
+                .await
+                .unwrap(),
                 Message::Input(wd_input::Input::Wheel(120))
             ));
+            assert_eq!(pending, 1);
+            assert!(matches!(
+                next_request(&mut server, &mut pending, Instant::now())
+                    .await
+                    .unwrap(),
+                Message::NextFrame
+            ));
+            assert_eq!(pending, 0);
             tx.send(Request::Send(Message::Disconnect)).await.unwrap();
         };
         tokio::time::timeout(Duration::from_secs(2), async {

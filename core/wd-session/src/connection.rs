@@ -184,6 +184,15 @@ impl<L: Link> Peer<L> {
         allowed: impl Fn(&Upload) -> bool,
     ) -> Result<Message, Error> {
         let message = self.read().await?;
+        self.finish_upload(message, allowed).await
+    }
+
+    /// Once Begin has been consumed, drain its blocks before servicing video.
+    pub async fn finish_upload(
+        &mut self,
+        message: Message,
+        allowed: impl Fn(&Upload) -> bool,
+    ) -> Result<Message, Error> {
         let Message::Begin(upload, total) = message else {
             return Ok(message);
         };
@@ -663,6 +672,7 @@ mod tests {
         );
         assert!(host.observe(id, &Spectator::GrantControl(a.id)).is_err());
         host.control(id, true).unwrap();
+        assert_eq!(host.wake_saved(id, Some([2; 6])), Err(Unauthorized));
         assert_eq!(host.clipboard(id, false, None).unwrap(), Vec::<u8>::new());
         assert!(host.clipboard(id, true, None).is_err());
         for drag in [true, false] {

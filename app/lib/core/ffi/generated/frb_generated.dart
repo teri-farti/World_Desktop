@@ -67,7 +67,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.11.1';
 
   @override
-  int get rustContentHash => 1138589230;
+  int get rustContentHash => -1942292640;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -211,6 +211,7 @@ abstract class RustLibApi extends BaseApi {
     String? scope,
     required String address,
     required bool autoControl,
+    String? wakeTarget,
   });
 
   Future<void> crateApiSendClipboard({
@@ -267,6 +268,8 @@ abstract class RustLibApi extends BaseApi {
   });
 
   Future<void> crateApiWakeLan({required String mac});
+
+  Future<void> crateApiWakeViaHost({required String sessionId});
 }
 
 class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
@@ -1355,6 +1358,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     String? scope,
     required String address,
     required bool autoControl,
+    String? wakeTarget,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1364,6 +1368,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_opt_String(scope, serializer);
           sse_encode_String(address, serializer);
           sse_encode_bool(autoControl, serializer);
+          sse_encode_opt_String(wakeTarget, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1376,7 +1381,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiSaveAccessConstMeta,
-        argValues: [deviceId, scope, address, autoControl],
+        argValues: [deviceId, scope, address, autoControl, wakeTarget],
         apiImpl: this,
       ),
     );
@@ -1384,7 +1389,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiSaveAccessConstMeta => const TaskConstMeta(
     debugName: "save_access",
-    argNames: ["deviceId", "scope", "address", "autoControl"],
+    argNames: ["deviceId", "scope", "address", "autoControl", "wakeTarget"],
   );
 
   @override
@@ -1783,6 +1788,34 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiWakeLanConstMeta =>
       const TaskConstMeta(debugName: "wake_lan", argNames: ["mac"]);
+
+  @override
+  Future<void> crateApiWakeViaHost({required String sessionId}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(sessionId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 48,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiWakeViaHostConstMeta,
+        argValues: [sessionId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiWakeViaHostConstMeta =>
+      const TaskConstMeta(debugName: "wake_via_host", argNames: ["sessionId"]);
 
   @protected
   AnyhowException dco_decode_AnyhowException(dynamic raw) {

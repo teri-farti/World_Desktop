@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'layout.dart';
 import 'permissions.dart';
+import 'pairing.dart';
 
 /// Only display and input preferences belong on disk. A restored profile
 /// never authorizes a remote peer, opens a listener or enables control.
@@ -15,8 +16,10 @@ class Preferences {
     this.pen,
     this.layout, [
     this.endpoints = const {},
+    this.mac = const {},
   ]);
   final Map<String, String> endpoints;
+  final Map<String, String> mac;
   final bool dark;
   final String hotkey;
   final Json video, pen;
@@ -45,6 +48,14 @@ class Preferences {
                 entry.value is String &&
                 entry.value.length <= 64)
               entry.key: entry.value as String,
+      },
+      {
+        if (raw['mac'] is Json)
+          for (final entry in (raw['mac'] as Json).entries)
+            if (RegExp(r'^[0-9a-f]{64}$').hasMatch(entry.key) &&
+                entry.value is String &&
+                normalizeMac(entry.value) != null)
+              entry.key: normalizeMac(entry.value)!,
       },
     );
   }
@@ -96,6 +107,7 @@ class Preferences {
         'pen': _pen(pen),
         'layout': layout,
         'endpoints': endpoints,
+        'mac': mac,
       }),
     );
     if (data.length > _limit)

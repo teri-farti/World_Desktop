@@ -12,13 +12,36 @@ pub struct SavedAccess {
     pub address: std::net::SocketAddr,
     pub permissions: Permissions,
     pub auto_control: bool,
+    pub wake_target: Option<[u8; 6]>,
 }
 
 // Keep the same vault key so revocation also removes pre-1.3 grants.
 // Bincode tuples are positional. An old record never implies consent to input.
 fn decode_access(blob: &[u8]) -> Result<Option<SavedAccess>, Error> {
-    if let Some(record) = blob.strip_prefix(b"WD2") {
+    if let Some(record) = blob.strip_prefix(b"WD3") {
         return decode(record).map_err(|_| Error::Unavailable);
+    }
+    if let Some(record) = blob.strip_prefix(b"WD2") {
+        type V2 = (
+            DeviceId,
+            Fingerprint,
+            String,
+            std::net::SocketAddr,
+            Permissions,
+            bool,
+        );
+        let old: Option<V2> = decode(record).map_err(|_| Error::Unavailable)?;
+        return Ok(old.map(
+            |(device, fingerprint, monitor, address, permissions, auto_control)| SavedAccess {
+                device,
+                fingerprint,
+                monitor,
+                address,
+                permissions,
+                auto_control,
+                wake_target: None,
+            },
+        ));
     }
     type Legacy = (
         DeviceId,
@@ -39,6 +62,7 @@ fn decode_access(blob: &[u8]) -> Result<Option<SavedAccess>, Error> {
                 address,
                 permissions,
                 auto_control: false,
+                wake_target: None,
             }
         }),
     )
@@ -83,11 +107,13 @@ impl<V: Vault> Trust<V> {
                 || a.fingerprint != c.fingerprint
                 || a.monitor.trim().is_empty()
                 || a.address.port() < 1024
+                || a.wake_target
+                    .is_some_and(|mac| !a.permissions.wake || mac == [0; 6] || mac[0] & 1 != 0)
             {
                 return Err(Error::Untrusted);
             }
         }
-        let mut data = b"WD2".to_vec();
+        let mut data = b"WD3".to_vec();
         data.extend(encode(&access).map_err(|_| Error::Unavailable)?);
         if data.len() > 2400 {
             return Err(Error::Unavailable);

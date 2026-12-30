@@ -2,6 +2,8 @@ import 'dart:io';
 
 import '../../core/ffi/generated/api.dart' as api;
 import '../../core/theme/theme.dart';
+import '../../core/state/pairing.dart';
+import '../auth/setup_guide.dart';
 import '../auth/auth.dart';
 
 class PermissionMatrix extends StatefulWidget {
@@ -54,16 +56,17 @@ class _MatrixState extends State<PermissionMatrix> {
           const Divider(),
           title(group.key),
           for (final item in group.value.entries)
-            SwitchListTile(
-              key: ValueKey(item.key),
-              dense: true,
-              contentPadding: EdgeInsets.zero,
-              title: Text(item.value),
-              value: flags[item.key] == true,
-              onChanged: !a.supports(s, item.key)
-                  ? null
-                  : (v) => setState(() => a.toggle(item.key, v)),
-            ),
+            if (s.kind != 'Physical' || item.key != 'wake')
+              SwitchListTile(
+                key: ValueKey(item.key),
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(item.value),
+                value: flags[item.key] == true,
+                onChanged: !a.supports(s, item.key)
+                    ? null
+                    : (v) => setState(() => a.toggle(item.key, v)),
+              ),
         ],
         const Divider(),
         const ListTile(
@@ -129,7 +132,11 @@ Future<void> permissions(
             .firstOrNull;
   bool persistent = selected != null;
   bool autoControl = saved?['auto_control'] == true;
-  String address = saved?['address'] ?? '0.0.0.0:7777';
+  final port = saved == null
+      ? app.availablePort
+      : int.parse((saved['address'] as String).split(':').last);
+  String address = saved?['address'] ?? '0.0.0.0:$port';
+  String wakeTarget = saved?['wake_target'] ?? '';
   int addressRevision = 0;
   String? networkHint;
   bool automatic = peer != null && app.autoAccept.contains(peer);
@@ -225,7 +232,7 @@ Future<void> permissions(
                               if (ip == null) {
                                 networkHint = 'Войдите в Tailscale на этом ПК и повторите.';
                               } else {
-                                address = '${ip.address}:7777';
+                                address = '${ip.address}:$port';
                                 addressRevision++;
                                 networkHint =
                                     'На телефоне выберите TCP и адрес $address. Войдите в тот же аккаунт Tailscale.';
@@ -234,6 +241,15 @@ Future<void> permissions(
                           }),
                         ),
                       if (networkHint != null) Text(networkHint!),
+                      gap,
+                      field(
+                        'MAC другого ПК для пробуждения',
+                        wakeTarget,
+                        (v) => wakeTarget = v.trim(),
+                      ),
+                      const Text(
+                        'Необязательно. Это устройство сможет разбудить только указанный ПК в вашей сети. Очистите поле, чтобы отключить.',
+                      ),
                       const Text(
                         '0.0.0.0 — все сетевые интерфейсы. На клиенте укажите IP этого ПК. Для каждого устройства нужен отдельный порт от 1024 до 65535.',
                       ),
@@ -280,20 +296,14 @@ Future<void> permissions(
       await api.setPinScope(scope: scope);
       app.pinTarget = selected!.name;
     } else if (persistent && peer != null) {
-      await api.saveAccess(
-        deviceId: peer,
-        scope: scope,
+      await app.saveOwner(
+        id: peer,
+        source: selected!,
+        flags: flags,
         address: address,
-        autoControl:
-            Platform.isWindows &&
-            autoControl &&
-            (flags['mouse'] == true || flags['keyboard'] == true),
+        automatic: autoControl,
+        wakeTarget: wakeTarget,
       );
-      app.autoAccept.remove(peer);
-      app.reopen.removeWhere((_, v) => v.peer == peer);
-      app.policies[peer] = flags;
-      await app.reloadContacts();
-      await app.startSaved(peer);
     } else {
       final devices = peer != null
           ? [peer]
@@ -397,10 +407,7 @@ class _ContactsState extends State<Contacts> {
         gap,
         chips([
           FilledButton.icon(
-            onPressed: () {
-              app.selectPeer(id);
-              app.go(0);
-            },
+            onPressed: app.busy ? null : () => app.run(() => app.openPeer(id)),
             icon: const Icon(Icons.arrow_forward),
             label: const Text('Подключиться'),
           ),
@@ -413,11 +420,23 @@ class _ContactsState extends State<Contacts> {
           if (group != 'Friend')
             OutlinedButton(
               onPressed: () => app.run(() async {
-                final mac = app.mac[id] ?? await ask(context, 'MAC-адрес');
-                if (mac == null) return;
+                final value = await ask(
+                  context,
+                  'Разбудить в локальной сети • MAC',
+                  initial: app.mac[id] ?? '',
+                );
+                if (value == null) return;
+                final mac = normalizeMac(value);
+                if (mac == null)
+                  throw const FormatException(
+                    'Проверьте MAC-адрес сетевой карты ПК',
+                  );
                 await api.wakeLan(mac: mac);
                 app.mac[id] = mac;
-                app.notify('WoL-пакет отправлен');
+                app.savePreferences();
+                app.notify(
+                  'Сигнал отправлен по локальной сети. Дождитесь запуска ПК.',
+                );
               }),
               child: const Text('Wake-on-LAN'),
             ),
@@ -432,6 +451,7 @@ class _ContactsState extends State<Contacts> {
               if (v == 'forget') {
                 await api.forgetPeer(deviceId: id);
                 app.endpoints.remove(id);
+                app.mac.remove(id);
                 app.savePreferences();
               } else {
                 await api.rememberPeer(
@@ -469,6 +489,7 @@ class _ContactsState extends State<Contacts> {
     final people = app.contacts.where((p) => p['tier'] == group);
     return FlowPage([
       choices(groups, group, (v) => setState(() => group = v)),
+      if (group == 'OwnDevice') SetupEntry(app),
       chips([
         FilledButton.icon(
           onPressed: () => app.run(add),

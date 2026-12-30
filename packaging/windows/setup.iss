@@ -1,5 +1,5 @@
 #ifndef Version
-#define Version "1.3.0"
+#define Version "1.4.0"
 #endif
 [Setup]
 AppId=WorldDesktop
@@ -33,8 +33,8 @@ Name: "{autodesktop}\World Desktop"; Filename: "{app}\world_desktop.exe"; IconFi
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 Name: "download"; Description: "Download USB tools, Parsec VDD, VB-CABLE, VAC Lite and retired ViGEmBus"
 Name: "download\drivers"; Description: "Offer signed installers for missing host drivers and configure audio"
-Name: "firewall"; Description: "Allow TCP and QUIC UDP 7777 from private LAN and outbound Wake-on-LAN UDP 9"
-Name: "tailscale"; Description: "Tailscale - allow World Desktop TCP 7777 only on the Tailscale adapter (install Tailscale first)"; Flags: unchecked
+Name: "firewall"; Description: "Private LAN - allow TCP 7777 and 7778, QUIC UDP 7777 and outbound Wake-on-LAN UDP 9"
+Name: "tailscale"; Description: "Tailscale - allow World Desktop TCP 7777 and 7778 on the Tailscale adapter (install Tailscale first)"; Flags: unchecked
 Name: "service"; Description: "Install a separately supplied signed WorldDesktopHost service for boot and wake"; Flags: unchecked
 
 [Run]
