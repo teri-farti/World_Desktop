@@ -73,6 +73,14 @@ pub enum Input {
         profile: wd_protocol::GyroProfile,
     },
     Calibrate(Vec<[f32; 3]>),
+    // Sent only when a Windows owner has enabled physical desktop input.
+    DesktopPointer {
+        x: u16,
+        y: u16,
+        buttons: u8,
+    },
+    DesktopText(String),
+    Wheel(i16),
 }
 pub enum SystemAction {
     WinR,
@@ -286,6 +294,19 @@ pub struct Guard {
 impl Guard {
     pub fn check(&mut self, tier: Tier, p: &Permissions, event: &Input) -> Result<(), Error> {
         let allowed = match event {
+            Input::DesktopPointer { buttons, .. } => {
+                tier == Tier::OwnDevice && p.mouse && buttons & !7 == 0
+            }
+            Input::Wheel(delta) => {
+                tier == Tier::OwnDevice && p.mouse && delta.unsigned_abs() <= 1200
+            }
+            Input::DesktopText(text) => {
+                tier == Tier::OwnDevice
+                    && p.keyboard
+                    && !text.is_empty()
+                    && text.len() <= 4096
+                    && !text.chars().any(char::is_control)
+            }
             Input::Key { scan, down } if p.keyboard => {
                 let k = *scan;
                 if !matches!(k,1..=0x58|0x11c|0x11d|0x135|0x137|0x138|0x147..=0x153|0x15b..=0x15d) {
@@ -360,7 +381,9 @@ impl Guard {
             return Err(Error::Denied);
         }
         match event {
-            Input::Mouse { buttons, .. } => self.pointer_held = *buttons != 0,
+            Input::Mouse { buttons, .. } | Input::DesktopPointer { buttons, .. } => {
+                self.pointer_held = *buttons != 0
+            }
             Input::Pen { hover, .. } => self.pointer_held = !hover,
             Input::Stylus(p) => self.pointer_held = !p.hover || p.barrel,
             _ => {}
@@ -466,6 +489,43 @@ mod tests {
         assert!(c.swap(x, y).is_err());
         assert_eq!(c.slot(a), Some(y));
         assert_eq!(c.backend.0, [x, y, y, x, y]);
+    }
+    #[test]
+    fn desktop_events_require_the_owner_and_matching_rights() {
+        let p = Permissions {
+            keyboard: true,
+            mouse: true,
+            ..Default::default()
+        };
+        for e in [
+            Input::DesktopPointer {
+                x: 1,
+                y: 65535,
+                buttons: 1,
+            },
+            Input::DesktopText("Привет".into()),
+            Input::Wheel(-120),
+        ] {
+            let mut gate = Guard::default();
+            for other in [Tier::GuestById, Tier::Friend, Tier::CloseFriend] {
+                assert!(gate.check(other, &p, &e).is_err());
+            }
+            assert!(gate
+                .check(Tier::OwnDevice, &Permissions::default(), &e)
+                .is_err());
+            assert!(gate.check(Tier::OwnDevice, &p, &e).is_ok());
+        }
+        for e in [
+            Input::DesktopPointer {
+                x: 1,
+                y: 2,
+                buttons: 128,
+            },
+            Input::DesktopText("\r".into()),
+            Input::Wheel(i16::MIN),
+        ] {
+            assert!(Guard::default().check(Tier::OwnDevice, &p, &e).is_err());
+        }
     }
     #[test]
     fn chords() {

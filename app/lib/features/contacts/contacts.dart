@@ -29,7 +29,7 @@ class _MatrixState extends State<PermissionMatrix> {
               a.toggle(
                 k,
                 !v &&
-                    (s.desktopInput
+                    (a.desktop(s)
                         ? k == 'keyboard' || k == 'mouse'
                         : a.tablet(s)
                         ? k == 'stylus'
@@ -38,7 +38,11 @@ class _MatrixState extends State<PermissionMatrix> {
             }
           }),
         ),
-        if (!s.desktopInput)
+        if (s.kind == 'Physical' && a.desktop(s))
+          const Text(
+            'Мышь и клавиатура управляют активным рабочим столом Windows. Фокус клавиатуры общий для всех мониторов.',
+          ),
+        if (!a.desktop(s))
           Text(
             a.tablet(s)
                 ? Platform.isWindows
@@ -124,7 +128,10 @@ Future<void> permissions(
             )
             .firstOrNull;
   bool persistent = selected != null;
+  bool autoControl = saved?['auto_control'] == true;
   String address = saved?['address'] ?? '0.0.0.0:7777';
+  int addressRevision = 0;
+  String? networkHint;
   bool automatic = peer != null && app.autoAccept.contains(peer);
   await showDialog(
     context: context,
@@ -149,12 +156,11 @@ Future<void> permissions(
                   selected,
                   (s) => change(() {
                     selected = s;
+                    autoControl = false;
                     if (s.kind != 'Physical') persistent = false;
                   }),
                 ),
                 if (selected != null) ...[
-                  gap,
-                  PermissionMatrix(access, selected!),
                   gap,
                   if (tier == 'OwnDevice' && peer != null) ...[
                     SwitchListTile(
@@ -168,20 +174,74 @@ Future<void> permissions(
                       value: persistent,
                       onChanged: selected!.kind != 'Physical'
                           ? null
-                          : (v) => change(() => persistent = v),
+                          : (v) => change(() {
+                              persistent = v;
+                              if (!v) autoControl = false;
+                            }),
                     ),
                     if (persistent) ...[
-                      field(
-                        'Локальный IP:порт • TCP',
-                        address,
-                        (v) => address = v.trim(),
-                      ),
+                      if (Platform.isWindows)
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Управлять сразу при подключении'),
+                          subtitle: const Text(
+                            'Разрешить этому устройству управлять ПК без подтверждения. Включает мышь и клавиатуру. Отозвать доступ можно в контактах.',
+                          ),
+                          value: autoControl,
+                          onChanged: (v) => change(() {
+                            autoControl = v;
+                            if (v) {
+                              access.toggle('mouse', true);
+                              access.toggle('keyboard', true);
+                            }
+                          }),
+                        ),
+                      field('Локальный IP:порт • TCP', address, (v) {
+                        address = v.trim();
+                        if (networkHint != null)
+                          change(() => networkHint = null);
+                      }, key: ValueKey(addressRevision)),
+                      if (Platform.isWindows)
+                        TextButton.icon(
+                          icon: const Icon(Icons.vpn_lock),
+                          label: const Text('Подставить адрес Tailscale'),
+                          onPressed: () => app.run(() async {
+                            final interfaces = await NetworkInterface.list(
+                              type: InternetAddressType.IPv4,
+                            );
+                            final ip = interfaces
+                                .where(
+                                  (i) => i.name.toLowerCase() == 'tailscale',
+                                )
+                                .expand((i) => i.addresses)
+                                .where(
+                                  (ip) =>
+                                      ip.rawAddress[0] == 100 &&
+                                      (ip.rawAddress[1] & 192) == 64,
+                                )
+                                .firstOrNull;
+                            if (!c.mounted) return;
+                            change(() {
+                              if (ip == null) {
+                                networkHint = 'Войдите в Tailscale на этом ПК и повторите.';
+                              } else {
+                                address = '${ip.address}:7777';
+                                addressRevision++;
+                                networkHint =
+                                    'На телефоне выберите TCP и адрес $address. Войдите в тот же аккаунт Tailscale.';
+                              }
+                            });
+                          }),
+                        ),
+                      if (networkHint != null) Text(networkHint!),
                       const Text(
                         '0.0.0.0 — все сетевые интерфейсы. На клиенте укажите IP этого ПК. Для каждого устройства нужен отдельный порт от 1024 до 65535.',
                       ),
                       gap,
                     ],
                   ],
+                  PermissionMatrix(access, selected!),
+                  gap,
                   if (!guest && !persistent)
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
@@ -220,7 +280,15 @@ Future<void> permissions(
       await api.setPinScope(scope: scope);
       app.pinTarget = selected!.name;
     } else if (persistent && peer != null) {
-      await api.saveAccess(deviceId: peer, scope: scope, address: address);
+      await api.saveAccess(
+        deviceId: peer,
+        scope: scope,
+        address: address,
+        autoControl:
+            Platform.isWindows &&
+            autoControl &&
+            (flags['mouse'] == true || flags['keyboard'] == true),
+      );
       app.autoAccept.remove(peer);
       app.reopen.removeWhere((_, v) => v.peer == peer);
       app.policies[peer] = flags;
@@ -308,6 +376,11 @@ class _ContactsState extends State<Contacts> {
           ],
         ),
         if (p['access'] != null) ...[
+          if (p['access']['auto_control'] == true)
+            const Text(
+              'Управление без подтверждения',
+              style: TextStyle(color: coral),
+            ),
           Text(
             'Без PIN • ${p['access']['monitor']} • TCP ${p['access']['address']}',
           ),
@@ -325,8 +398,7 @@ class _ContactsState extends State<Contacts> {
         chips([
           FilledButton.icon(
             onPressed: () {
-              app.remote = id;
-              app.method = 'paired';
+              app.selectPeer(id);
               app.go(0);
             },
             icon: const Icon(Icons.arrow_forward),
@@ -359,6 +431,8 @@ class _ContactsState extends State<Contacts> {
               }
               if (v == 'forget') {
                 await api.forgetPeer(deviceId: id);
+                app.endpoints.remove(id);
+                app.savePreferences();
               } else {
                 await api.rememberPeer(
                   deviceId: id,

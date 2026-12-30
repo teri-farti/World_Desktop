@@ -77,7 +77,7 @@ pub fn accounts() -> Result<String, String> {
         .map(|c| {
             let access = trust.saved_access(c).map_err(error)?;
             Ok::<_, String>(json!({
-                "access": access.map(|a| json!({"address":a.address, "monitor":a.monitor,"permissions":a.permissions})),
+                "access": access.map(|a| json!({"address":a.address, "monitor":a.monitor,"permissions":a.permissions,"auto_control":a.auto_control})),
                 "account": c.account,
                 "device_id": hex::encode(c.device.0),
                 "fingerprint": hex::encode(c.fingerprint.0),
@@ -92,11 +92,17 @@ pub fn save_access(
     device_id: String,
     scope: Option<String>,
     address: String,
+    auto_control: bool,
 ) -> Result<(), String> {
     let id = DeviceId(bytes(&device_id)?);
     let mut trust = TRUST.lock().map_err(error)?;
     let saved = if let Some(raw) = scope {
         let scope: Scope = serde_json::from_str(&raw).map_err(error)?;
+        if auto_control
+            && (!cfg!(windows) || !(scope.permissions.keyboard || scope.permissions.mouse))
+        {
+            return Err("Для автоуправления выберите мышь или клавиатуру на ПК с Windows".into());
+        }
         let Target::Physical(handle) = scope.target else {
             return Err("Select a physical source".into());
         };
@@ -125,6 +131,7 @@ pub fn save_access(
             address,
             monitor,
             permissions: scope.permissions,
+            auto_control,
         })
     } else {
         None

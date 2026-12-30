@@ -109,6 +109,176 @@ impl Drop for Digitizer {
         unsafe { DestroySyntheticPointerDevice(self.device) }
     }
 }
+/// Bound exclusively to an authenticated owner's physical display. Windows
+/// still enforces UIPI. Never switch desktops or elevate to inject input.
+pub struct DesktopSink {
+    monitor: usize,
+    buttons: u8,
+}
+
+fn desktop_axis(value: u16, start: i32, span: i32, origin: i32, total: i32) -> Result<i32, Error> {
+    if span <= 0 || total <= 0 {
+        return Err(Error::Disconnected);
+    }
+    let pixel = i64::from(start) - i64::from(origin)
+        + (i64::from(value) * i64::from(span - 1) + 32767) / 65535;
+    if !(0..i64::from(total)).contains(&pixel) {
+        return Err(Error::Disconnected);
+    }
+    Ok(((pixel * 65536 + 32768) / i64::from(total)).min(65535) as i32)
+}
+
+impl DesktopSink {
+    pub fn open(handle: u64) -> Result<Self, Error> {
+        monitor_rect(handle as usize)?;
+        Ok(Self {
+            monitor: handle as usize,
+            buttons: 0,
+        })
+    }
+
+    fn mouse(&mut self, pos: Option<(u16, u16)>, buttons: u8, wheel: i16) -> Result<(), Error> {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+        let mut m = MOUSEINPUT::default();
+        if let Some((x, y)) = pos {
+            let [left, top, w, h] = monitor_rect(self.monitor)?;
+            let metric = |n| unsafe { GetSystemMetrics(n) };
+            m.dx = desktop_axis(
+                x,
+                left,
+                w,
+                metric(SM_XVIRTUALSCREEN),
+                metric(SM_CXVIRTUALSCREEN),
+            )?;
+            m.dy = desktop_axis(
+                y,
+                top,
+                h,
+                metric(SM_YVIRTUALSCREEN),
+                metric(SM_CYVIRTUALSCREEN),
+            )?;
+            m.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+        }
+        for (mask, down, up) in [
+            (1, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+            (2, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+            (4, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+        ] {
+            if (self.buttons ^ buttons) & mask != 0 {
+                m.dwFlags |= if buttons & mask != 0 { down } else { up };
+            }
+        }
+        if wheel != 0 {
+            m.dwFlags |= MOUSEEVENTF_WHEEL;
+            m.mouseData = wheel as u32;
+        }
+        if m.dwFlags != 0 {
+            desktop_send(&[INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 { mi: m },
+            }])?;
+        }
+        self.buttons = buttons;
+        Ok(())
+    }
+}
+
+fn desktop_send(
+    events: &[windows_sys::Win32::UI::Input::KeyboardAndMouse::INPUT],
+) -> Result<(), Error> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+    if !desktop_available() || events.is_empty() {
+        return Err(Error::Denied);
+    }
+    let sent = unsafe {
+        SendInput(
+            events.len() as u32,
+            events.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
+    if sent as usize != events.len() {
+        return Err(Error::Denied);
+    }
+    Ok(())
+}
+
+impl SeatSink for DesktopSink {
+    fn focused(&self, target: &Target) -> bool {
+        matches!(target, Target::Physical(id) if *id as usize == self.monitor)
+            && monitor_rect(self.monitor).is_ok()
+            && desktop_available()
+    }
+    fn emit(&mut self, event: Input) -> Result<(), Error> {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+        let key = |scan, flags| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wScan: scan,
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        };
+        match event {
+            Input::Key { scan, down } => {
+                let mut flags = KEYEVENTF_SCANCODE;
+                if scan > 255 {
+                    flags |= KEYEVENTF_EXTENDEDKEY;
+                }
+                if !down {
+                    flags |= KEYEVENTF_KEYUP;
+                }
+                desktop_send(&[key(scan & 255, flags)])
+            }
+            Input::DesktopText(text) => {
+                let events: Vec<_> = text
+                    .encode_utf16()
+                    .flat_map(|ch| {
+                        [
+                            key(ch, KEYEVENTF_UNICODE),
+                            key(ch, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+                        ]
+                    })
+                    .collect();
+                desktop_send(&events)
+            }
+            Input::DesktopPointer { x, y, buttons } => self.mouse(Some((x, y)), buttons, 0),
+            Input::Wheel(delta) => self.mouse(None, self.buttons, delta),
+            Input::Mouse { dx, dy, buttons } => {
+                if dx == 0 && dy == 0 && buttons == 0 {
+                    return self.mouse(None, 0, 0);
+                }
+                let mut point = windows_sys::Win32::Foundation::POINT::default();
+                if unsafe { GetCursorPos(&mut point) } == 0 {
+                    return Err(Error::Disconnected);
+                }
+                let [left, top, w, h] = monitor_rect(self.monitor)?;
+                let offset = |pixel: i32, delta: i32, origin: i32, span: i32| {
+                    let last = i64::from(span - 1).max(1);
+                    let pos = i64::from(pixel) + i64::from(delta) - i64::from(origin);
+                    ((pos.clamp(0, last) * 65535 + last / 2) / last) as u16
+                };
+                self.mouse(
+                    Some((offset(point.x, dx, left, w), offset(point.y, dy, top, h))),
+                    buttons,
+                    0,
+                )
+            }
+            _ => Err(Error::Unsupported),
+        }
+    }
+}
+
+#[test]
+fn desktop_coordinates_include_negative_monitor_origins() {
+    assert_eq!(desktop_axis(0, -1920, 1920, -1920, 3840).unwrap(), 8);
+    assert!(desktop_axis(65535, -1920, 1920, -1920, 3840).unwrap() < 32768);
+    assert!(desktop_axis(0, 0, 1920, -1920, 3840).unwrap() >= 32768);
+    assert!(desktop_axis(0, 0, 0, 0, 0).is_err());
+}
+
 pub struct WindowSink {
     hwnd: usize,
     pid: u32,

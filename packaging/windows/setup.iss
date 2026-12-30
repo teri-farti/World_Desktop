@@ -1,5 +1,5 @@
 #ifndef Version
-#define Version "1.2.1"
+#define Version "1.3.0"
 #endif
 [Setup]
 AppId=WorldDesktop
@@ -34,6 +34,7 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 Name: "download"; Description: "Download USB tools, Parsec VDD, VB-CABLE, VAC Lite and retired ViGEmBus"
 Name: "download\drivers"; Description: "Offer signed installers for missing host drivers and configure audio"
 Name: "firewall"; Description: "Allow TCP and QUIC UDP 7777 from private LAN and outbound Wake-on-LAN UDP 9"
+Name: "tailscale"; Description: "Tailscale - allow World Desktop TCP 7777 only on the Tailscale adapter (install Tailscale first)"; Flags: unchecked
 Name: "service"; Description: "Install a separately supplied signed WorldDesktopHost service for boot and wake"; Flags: unchecked
 
 [Run]
@@ -65,6 +66,7 @@ begin
   Result := '';
   if WizardIsTaskSelected('download') then Result := Result + ' -Download';
   if WizardIsTaskSelected('firewall') then Result := Result + ' -Firewall';
+  if WizardIsTaskSelected('tailscale') then Result := Result + ' -Tailscale';
   if WizardIsTaskSelected('download\drivers') then Result := Result + ' -Drivers';
   if WizardIsTaskSelected('service') then Result := Result + ' -Service';
   if WizardSilent then Result := Result + ' -Silent';

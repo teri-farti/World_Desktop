@@ -343,7 +343,16 @@ class _HomeState extends State<Home> {
         key: ValueKey('id$revision'),
       ),
       gap,
-      field('Адрес • IP:порт', a.address, (v) => a.address = v),
+      field(
+        'Адрес • IP:порт',
+        a.address,
+        (v) => a.address = v,
+        key: ValueKey(a.method == 'paired' ? 'address-${a.remote}' : 'address'),
+      ),
+      if (a.method == 'paired' && a.transport == 'tcp')
+        const Text(
+          'Укажите IP компьютера и порт. Через Tailscale — адрес ПК 100.x.x.x:7777. После успешного входа адрес сохранится для контакта.',
+        ),
       gap,
       choices(
         const {

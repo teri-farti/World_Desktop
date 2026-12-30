@@ -1,4 +1,4 @@
-param([switch]$Download, [switch]$Firewall, [switch]$Drivers, [switch]$Service,
+param([switch]$Download, [switch]$Firewall, [switch]$Tailscale, [switch]$Drivers, [switch]$Service,
       [switch]$Remove, [switch]$Repair, [switch]$Silent)
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSEdition -eq 'Desktop') { $env:PSModulePath = "$PSHOME\Modules" }
@@ -53,7 +53,7 @@ try {
         [void][Windows.Forms.MessageBox]::Show('Packages verified. Restart Windows if requested by a driver, then run diagnostics.', 'World Desktop')
         return
     }
-    Get-NetFirewallRule -Name 'WorldDesktop-QUIC','WorldDesktop-TCP','WorldDesktop-Wake' -ErrorAction SilentlyContinue |
+    Get-NetFirewallRule -Name 'WorldDesktop-QUIC','WorldDesktop-TCP','WorldDesktop-Wake','WorldDesktop-Tailscale' -ErrorAction SilentlyContinue |
         Remove-NetFirewallRule
     $agent = Join-Path $PSScriptRoot 'WorldDesktopHost.exe'
     if ($Remove) {
@@ -73,6 +73,10 @@ try {
         New-NetFirewallRule -Name WorldDesktop-TCP -DisplayName 'World Desktop TCP' -Program $app -Profile Private -Protocol TCP -LocalPort 7777 -RemoteAddress LocalSubnet -Direction Inbound -Action Allow
         New-NetFirewallRule -Name WorldDesktop-QUIC -DisplayName 'World Desktop QUIC' -Program $app -Profile Private -Protocol UDP -LocalPort 7777 -RemoteAddress LocalSubnet -Direction Inbound -Action Allow
         New-NetFirewallRule -Name WorldDesktop-Wake -DisplayName 'World Desktop Wake' -Program $app -Profile Private -Protocol UDP -RemotePort 9 -Direction Outbound -Action Allow
+    }
+    if ($Tailscale) {
+        $app = Join-Path $PSScriptRoot 'world_desktop.exe'
+        New-NetFirewallRule -Name WorldDesktop-Tailscale -DisplayName 'World Desktop Tailscale' -Program $app -InterfaceAlias 'Tailscale' -Protocol TCP -LocalPort 7777 -RemoteAddress '100.64.0.0/10' -Direction Inbound -Action Allow
     }
     if ($Service -and !$Silent -and !(Get-Service WorldDesktopHost -ErrorAction SilentlyContinue)) {
         $file = Select-SignedPackage 'Select SCM-compatible WorldDesktopHost service' 'Service|*.exe'

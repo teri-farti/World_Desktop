@@ -48,6 +48,11 @@ class Trail extends ChangeNotifier {
   }
 }
 
+// Keep at most two frames ahead of Android's hardware decoder. Desktop
+// fallback rendering owns one pixel buffer and must stay single-flight.
+int frameWindow(int rttUs, int fps) =>
+    (1 + (rttUs * fps ~/ 1000000)).clamp(1, 3);
+
 /// Video is independent of navigation. Only a format/control change or a
 /// software frame rebuilds the viewport. HUD updates are throttled separately.
 class Live extends ChangeNotifier {
@@ -103,6 +108,7 @@ class Live extends ChangeNotifier {
   Json? _confirmed;
   int _lastConfirmed = -1;
   bool _idr = false;
+  int _window = 1;
   void requestIdr() => _idr = true;
 
   Future<void> start() async {
@@ -235,6 +241,22 @@ class Live extends ChangeNotifier {
     if (closed) return;
     final idr = _idr;
     _idr = false;
+    if (Platform.isAndroid && texture != null) {
+      final targetWindow = frameWindow(
+        event['telemetry']['rtt_us'] ?? 0,
+        profile['fps'] ?? 60,
+      );
+      if (!idr && _window > targetWindow) {
+        _window--;
+        return;
+      }
+      if (_window < targetWindow) {
+        _window++;
+        await api.requestFrame(sessionId: id, idr: idr);
+        if (!closed) await api.requestFrame(sessionId: id, idr: false);
+        return;
+      }
+    }
     await api.requestFrame(sessionId: id, idr: idr);
   }
 
@@ -267,11 +289,13 @@ class Live extends ChangeNotifier {
     // FRB calls run on a worker pool. Keep key-up after key-down, even
     // if several pointers or a keyboard shortcut arrive in the same tick.
     final epoch = _epoch;
-    final mouse = event['Mouse'];
+    final mouse = event['Mouse'] ?? event['DesktopPointer'];
     if (mouse != null) {
       if (_pending >= 12 &&
           mouse['buttons'] == _buttons &&
-          (mouse['dx'] != 0 || mouse['dy'] != 0)) {
+          (event.containsKey('DesktopPointer') ||
+              mouse['dx'] != 0 ||
+              mouse['dy'] != 0)) {
         return Future.value();
       }
       _buttons = mouse['buttons'];

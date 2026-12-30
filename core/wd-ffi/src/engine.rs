@@ -454,7 +454,7 @@ impl Incoming<'_> {
                 h.allow(expected, peer.keys.fingerprint(), Tier::OwnDevice, scope);
             }
             let ip = remote.ip();
-            match msg {
+            let id = match msg {
                 Message::Pin(pin) => {
                     h.accept(&peer.keys, ip, Credential::Pin(&Zeroizing::new(pin)))
                 }
@@ -463,7 +463,16 @@ impl Incoming<'_> {
                 Message::Resume(id) => h.resume(id, &peer.keys).map(|_| id),
                 _ => return Err("Authentication denied".into()),
             }
-            .map_err(error)
+            .map_err(error)?;
+            // Only the saved, local grant can opt in. Never infer consent from
+            // a paired login on a one-shot listener or a resume request.
+            if self.access.is_some_and(|a| a.auto_control) {
+                if let Err(e) = h.control(id, true) {
+                    h.terminate(id);
+                    return Err(error(e));
+                }
+            }
+            Ok(id)
         })?;
         if self.access.is_none() {
             emit(json!({"accepted":key}));
@@ -562,6 +571,24 @@ async fn serve(
 ) -> ResultOf<()> {
     let scope = host(|h| Ok(h.current(id).map_err(error)?.scope.clone()))?;
     let target = scope.target;
+    #[cfg(windows)]
+    if let Target::Physical(monitor) = target {
+        if scope.permissions.keyboard || scope.permissions.mouse {
+            host(|h| {
+                if h.current(id).map_err(error)?.tier != Tier::OwnDevice {
+                    return Err("Own device required".into());
+                }
+                h.bind(
+                    id,
+                    Box::new(wd_input::Routed {
+                        sink: wd_input::DesktopSink::open(monitor).map_err(error)?,
+                        guard: Default::default(),
+                    }),
+                )
+                .map_err(error)
+            })?;
+        }
+    }
     #[cfg(windows)]
     let mut observed = None;
     #[cfg(windows)]
@@ -1232,6 +1259,21 @@ impl Display<'_> {
         }
     }
 }
+enum Packet {
+    Header(Message),
+    Video(wd_codec::AccessUnit),
+}
+
+// Mux has one persistent reader. These receive calls wait on its channel and
+// consume one whole record, so selecting an outgoing input cannot split a read.
+async fn packet(peer: &mut Peer<wd_net::Mux>, video: bool) -> ResultOf<Packet> {
+    if video {
+        peer.frame().await.map(Packet::Video).map_err(error)
+    } else {
+        peer.read().await.map(Packet::Header).map_err(error)
+    }
+}
+
 async fn client_loop(
     peer: &mut Peer<wd_net::Mux>,
     queue: &mut mpsc::Receiver<Request>,
@@ -1249,15 +1291,48 @@ async fn client_loop(
     };
     let mut last_rtt = 0u32;
     let mut jitter = 0;
-    let mut last_ping = None::<Instant>;
+    let mut ping = None::<(u64, Instant)>;
+    let mut next_ping = tokio::time::Instant::now();
+    let mut header = None;
+    let mut outstanding = 0u8;
+    let mut deadline = tokio::time::Instant::now();
     loop {
-        let request = if last_ping.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
-            Request::Send(Message::Ping(wd_session::now_ms()))
-        } else {
-            match tokio::time::timeout(Duration::from_secs(3), queue.recv()).await {
-                Ok(Some(r)) => r,
-                Ok(None) => return Ok(()),
-                Err(_) => Request::Send(Message::Ping(wd_session::now_ms())),
+        let waiting = ping.is_some() || outstanding != 0;
+        let request = tokio::select! {
+            _ = tokio::time::sleep_until(deadline), if waiting => return Err("Video or heartbeat timed out".into()),
+            _ = tokio::time::sleep_until(next_ping), if ping.is_none() => Request::Send(Message::Ping(wd_session::now_ms())),
+            request = queue.recv() => match request {
+                Some(r) => r,
+                None => return Ok(()),
+            },
+            received = packet(peer, header.is_some()), if waiting => {
+                match received? {
+                    Packet::Header(Message::Pong(v)) => {
+                        let Some((n,start)) = ping.take() else { return Err("Unexpected heartbeat".into()) };
+                        if n != v { return Err("Heartbeat mismatch".into()); }
+                        let rtt = wd_session::micros(start.elapsed());
+                        jitter = if last_rtt == 0 { 0 } else { last_rtt.abs_diff(rtt) };
+                        last_rtt = rtt;
+                        next_ping = tokio::time::Instant::now() + Duration::from_secs(2);
+                    }
+                    Packet::Header(view @ Message::View { .. }) if outstanding > 0 => header = Some(view),
+                    Packet::Video(frame) => {
+                        let Some(Message::View { pts_us,mut stats,profile,chroma,encoder,loss_per_mille,
+                            controlling,slot:pad,marks }) = header.take() else { return Err("Missing frame header".into()) };
+                        if frame.sequence != stats.frame { return Err("Frame mismatch".into()); }
+                        outstanding -= 1;
+                        if stats.rtt_us == 0 {
+                            stats.rtt_us = last_rtt;
+                            stats.jitter_us = jitter;
+                        }
+                        let texture = display.output_frame(chroma, id, frame, &profile, &mut stats)?;
+                        audio.video(pts_us);
+                        emit(json!({"session":session,"texture":texture,"software":display.software,"encoder":encoder,"loss":loss_per_mille,"control":controlling,"slot":pad,"marks":marks,"profile":profile,"chroma":chroma,"telemetry":stats,"ms":stats.milliseconds(),"latency":latency(&stats)}));
+                    }
+                    _ => return Err("Unexpected stream response".into()),
+                }
+                deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                continue;
             }
         };
         let msg = match request {
@@ -1286,72 +1361,95 @@ async fn client_loop(
                 continue;
             }
         };
-        let start = Instant::now();
-        peer.send(&msg).await.map_err(error)?;
-        match msg {
-            Message::Disconnect => return Ok(()),
+        match &msg {
             Message::NextFrame | Message::RequestIdr => {
-                let Message::View {
-                    pts_us,
-                    mut stats,
-                    profile,
-                    chroma,
-                    encoder,
-                    loss_per_mille,
-                    controlling,
-                    slot: pad,
-                    marks,
-                } = tokio::time::timeout(Duration::from_secs(10), peer.read())
-                    .await
-                    .map_err(error)?
-                    .map_err(error)?
-                else {
-                    return Ok(());
-                };
-                let frame = tokio::time::timeout(Duration::from_secs(10), peer.frame())
-                    .await
-                    .map_err(error)?
-                    .map_err(error)?;
-                if frame.sequence != stats.frame {
-                    return Err("Frame mismatch".into());
+                if outstanding >= 3 {
+                    continue;
                 }
-                if stats.rtt_us == 0 {
-                    stats.rtt_us = last_rtt;
-                    stats.jitter_us = jitter
-                }
-                let texture = display.output_frame(chroma, id, frame, &profile, &mut stats)?;
-                audio.video(pts_us);
-                emit(
-                    json!({"session":session,"texture":texture,"software":display.software,"encoder":encoder,"loss":loss_per_mille,"control":controlling,"slot":pad,"marks":marks,"profile":profile,"chroma":chroma,"telemetry":stats,"ms":stats.milliseconds(),"latency":latency(&stats)}),
-                );
+                outstanding += 1;
             }
-            Message::Ping(n) => {
-                let Message::Pong(v) = tokio::time::timeout(Duration::from_secs(8), peer.read())
-                    .await
-                    .map_err(error)?
-                    .map_err(error)?
-                else {
-                    return Ok(());
-                };
-                if n != v {
-                    return Err("Heartbeat mismatch".into());
-                }
-                let rtt = wd_session::micros(start.elapsed());
-                jitter = if last_rtt == 0 {
-                    0
-                } else {
-                    last_rtt.abs_diff(rtt)
-                };
-                last_rtt = rtt;
-                last_ping = Some(Instant::now());
-            }
+            Message::Ping(n) => ping = Some((*n, Instant::now())),
             _ => {}
+        }
+        if !waiting {
+            deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        }
+        peer.send(&msg).await.map_err(error)?;
+        if matches!(msg, Message::Disconnect) {
+            return Ok(());
         }
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn input_reaches_peer_while_video_is_outstanding() {
+        #[derive(Default)]
+        struct Store(HashMap<String, wd_crypto::Secret>);
+        impl wd_crypto::Vault for Store {
+            fn load(&self, name: &str) -> Result<Option<wd_crypto::Secret>, wd_crypto::Error> {
+                Ok(self.0.get(name).cloned())
+            }
+            fn save(&mut self, name: &str, data: &[u8]) -> Result<(), wd_crypto::Error> {
+                self.0
+                    .insert(name.into(), wd_crypto::Secret::new(data.to_vec()));
+                Ok(())
+            }
+        }
+        let a = Identity::generate();
+        let b = Identity::generate();
+        let mut trust = Trust(Store::default());
+        for d in [&a, &b] {
+            trust.approve(d.id, None, d.public()).unwrap();
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (client, server) = tokio::join!(Socket::dial(addr, None), listener.accept());
+        let socket = Socket::Tcp(wd_net::tcp(server.unwrap().0).unwrap());
+        let (client, server) = tokio::join!(
+            wd_session::connect(client.unwrap(), &a, b.id, true, &trust, |_| {}),
+            wd_session::connect(socket, &b, a.id, false, &trust, |_| {})
+        );
+        let (mut client, _a) = client.unwrap().with_audio().unwrap();
+        let (mut server, _b) = server.unwrap().with_audio().unwrap();
+        let (tx, mut rx) = mpsc::channel(8);
+        let frames = FrameSlot::default();
+        let audio = sound::Controls::new(Default::default());
+        let run = client_loop(
+            &mut client,
+            &mut rx,
+            SessionId([1; 16]),
+            addr,
+            &frames,
+            &audio,
+        );
+        let check = async {
+            let Message::Ping(n) = server.read().await.unwrap() else {
+                panic!("missing ping")
+            };
+            server.send(&Message::Pong(n)).await.unwrap();
+            tx.send(Request::Send(Message::NextFrame)).await.unwrap();
+            assert!(matches!(server.read().await.unwrap(), Message::NextFrame));
+            // Withhold the frame until the input arrives. A synchronous
+            // request/response client cannot make progress here.
+            tx.send(Request::Send(Message::Input(wd_input::Input::Wheel(120))))
+                .await
+                .unwrap();
+            assert!(matches!(
+                server.read().await.unwrap(),
+                Message::Input(wd_input::Input::Wheel(120))
+            ));
+            tx.send(Request::Send(Message::Disconnect)).await.unwrap();
+        };
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let (result, ()) = tokio::join!(run, check);
+            result.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn cancellation_drops_pending_sockets_without_affecting_restart() {
         use tokio::io::AsyncReadExt;

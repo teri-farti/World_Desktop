@@ -108,6 +108,16 @@ class Desktop extends Cubit<int> {
   bool get connected => identity != null && failure == null;
   String pin = '', address = '127.0.0.1:7777', transport = 'tcp';
   String remote = '', method = 'pin', credential = '', certificate = '';
+  final endpoints = <String, String>{};
+
+  void selectPeer(String id) {
+    remote = id;
+    method = 'paired';
+    credential = '';
+    transport = 'tcp';
+    address = endpoints[id] ?? '';
+  }
+
   Json video = {
     'width': 1280,
     'height': 720,
@@ -171,11 +181,37 @@ class Desktop extends Cubit<int> {
   Iterable<Json> get saved =>
       contacts.where((c) => c['tier'] == 'OwnDevice' && c['access'] != null);
 
-  Future<void> startSaved(String id) async {
+  final _retry = <String, Timer>{};
+
+  Future<void> startSaved(String id, {int attempt = 0}) async {
+    _retry.remove(id)?.cancel();
     if (!hosting || isClosed) return;
-    final Json info = jsonDecode(
-      await api.listenSaved(deviceId: id, video: jsonEncode(video)),
-    );
+    late final Json info;
+    try {
+      info = jsonDecode(
+        await api.listenSaved(deviceId: id, video: jsonEncode(video)),
+      );
+    } catch (e) {
+      // The VPN interface can come up after login. Rebind the saved address
+      // only, without widening the listener to other network interfaces.
+      final reason = e.toString();
+      final waiting =
+          reason.contains('AddrNotAvailable') || reason.contains('10049');
+      final rebinding =
+          reason.contains('AddrInUse') || reason.contains('10048');
+      if (!hosting || isClosed) return;
+      if ((waiting && attempt < 30) || (rebinding && attempt < 2)) {
+        if (attempt == 0 && waiting)
+          notify('Ждём сетевой адрес ПК. Проверьте подключение Tailscale.');
+        _retry[id] = Timer(Duration(seconds: waiting ? 4 : 1), () {
+          if (saved.any((p) => p['device_id'] == id)) {
+            run(() => startSaved(id, attempt: attempt + 1));
+          }
+        });
+        return;
+      }
+      rethrow;
+    }
     if (!hosting || isClosed) return;
     info['saved'] = id;
     listeners[info['listener']] = info;
@@ -183,7 +219,13 @@ class Desktop extends Cubit<int> {
   }
 
   Future<void> revokeSaved(String id) async {
-    await api.saveAccess(deviceId: id, address: '', scope: null);
+    _retry.remove(id)?.cancel();
+    await api.saveAccess(
+      deviceId: id,
+      address: '',
+      scope: null,
+      autoControl: false,
+    );
     policies.remove(id);
     await reloadContacts();
   }
@@ -213,6 +255,9 @@ class Desktop extends Cubit<int> {
     video.addAll(prefs.video);
     pen.addAll(prefs.pen);
     layout = prefs.layout;
+    endpoints
+      ..clear()
+      ..addAll(prefs.endpoints);
     update();
   }
 
@@ -227,7 +272,14 @@ class Desktop extends Cubit<int> {
     _save = null;
     final path = folder;
     if (path == null) return Future.value();
-    final prefs = Preferences(dark, hotkey, video, pen, layout);
+    final prefs = Preferences(
+      dark,
+      hotkey,
+      video,
+      pen,
+      layout,
+      Map.of(endpoints),
+    );
     return _writing = _writing.then((_) => run(() => prefs.write(path)));
   }
 
@@ -556,7 +608,15 @@ class Desktop extends Cubit<int> {
     await refresh();
   }
 
+  void _cancelRetries() {
+    for (final timer in _retry.values) {
+      timer.cancel();
+    }
+    _retry.clear();
+  }
+
   Future<void> stop() async {
+    _cancelRetries();
     // Disable automatic reopening before native workers signal listener_done.
     hosting = false;
     reopen.clear();
@@ -587,13 +647,31 @@ class Desktop extends Cubit<int> {
       var secret = credential.trim();
       if (method == 'invite' && secret.length == 43)
         secret = hex(base64Url.decode('$secret='));
-      await api.connect(
-        address: address.trim(),
-        certificate: transport == 'quic' ? certificate.trim() : null,
-        expectedHost: remote.trim(),
-        method: method,
-        credential: method == 'paired' ? '' : secret,
-      );
+      final endpoint = address.trim();
+      final peer = remote.trim();
+      final remember = method == 'paired' && transport == 'tcp';
+      if (endpoint.isEmpty || endpoint.startsWith('0.0.0.0:')) {
+        throw 'Введите IP компьютера и порт. Для доступа через Tailscale используйте адрес ПК 100.x.x.x:7777.';
+      }
+      try {
+        await api.connect(
+          address: endpoint,
+          certificate: transport == 'quic' ? certificate.trim() : null,
+          expectedHost: peer,
+          method: method,
+          credential: method == 'paired' ? '' : secret,
+        );
+      } catch (e) {
+        if (e.toString().toLowerCase().contains('refused') ||
+            e.toString().contains('10061')) {
+          throw 'Соединение с $endpoint отклонено. Проверьте адрес ПК, порт и приём на хосте. 127.0.0.1 на телефоне подходит только для USB.';
+        }
+        rethrow;
+      }
+      if (remember && endpoints[peer] != endpoint) {
+        endpoints[peer] = endpoint;
+        savePreferences();
+      }
       credential = '';
     } finally {
       busy = false;
@@ -626,6 +704,7 @@ class Desktop extends Cubit<int> {
 
   @override
   Future<void> close() async {
+    _cancelRetries();
     native.setMethodCallHandler(null);
     await events?.cancel();
     if (_save != null) await flushPreferences();

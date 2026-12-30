@@ -78,7 +78,12 @@ mod tests {
             fingerprint: fp,
             monitor: "panel".into(),
             address: "127.0.0.1:7777".parse().unwrap(),
-            permissions: Default::default(),
+            permissions: wd_protocol::Permissions {
+                keyboard: true,
+                mouse: true,
+                ..Default::default()
+            },
+            auto_control: true,
         };
         assert_eq!(
             trust.save_access(id, Some(access.clone())),
@@ -91,6 +96,22 @@ mod tests {
             Err(Error::Untrusted)
         );
         let own = trust.remember(id, "phone".into(), Tier::OwnDevice).unwrap();
+        let legacy = wd_protocol::encode(&Some((
+            id,
+            fp,
+            "panel",
+            access.address,
+            &access.permissions,
+        )))
+        .unwrap();
+        trust
+            .0
+            .save(&format!("own-access-v1-{}", hex::encode(id.0)), &legacy)
+            .unwrap();
+        let previous = trust.saved_access(&own).unwrap().unwrap();
+        assert!(
+            !previous.auto_control && !previous.permissions.keyboard && !previous.permissions.mouse
+        );
         trust.save_access(id, Some(access.clone())).unwrap();
         let mut trust = Trust(trust.0);
         assert_eq!(trust.saved_access(&own).unwrap(), Some(access.clone()));

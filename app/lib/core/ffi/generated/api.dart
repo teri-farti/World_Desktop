@@ -54,10 +54,12 @@ Future<void> saveAccess({
   required String deviceId,
   String? scope,
   required String address,
+  required bool autoControl,
 }) => RustLib.instance.api.crateApiSaveAccess(
   deviceId: deviceId,
   scope: scope,
   address: address,
+  autoControl: autoControl,
 );
 
 Future<String> listenSaved({required String deviceId, required String video}) =>

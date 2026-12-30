@@ -36,6 +36,22 @@ class _TriggerSession extends Live {
 }
 
 void main() {
+  test('mobile frame requests stay bounded over WAN', () {
+    expect(frameWindow(5000, 60), 1);
+    expect(frameWindow(20000, 60), 2);
+    expect(frameWindow(90000, 120), 3);
+  });
+  test('physical desktop input remains restricted to Windows owners', () {
+    const monitor = Source('Physical', 9, 'Monitor');
+    for (final tier in ['OwnDevice', 'GuestById', 'Friend', 'CloseFriend']) {
+      final rights = Access(tier, {
+        'keyboard': true,
+        'mouse': true,
+      }).forTarget(monitor);
+      expect(rights['keyboard'], Platform.isWindows && tier == 'OwnDevice');
+      expect(rights['mouse'], Platform.isWindows && tier == 'OwnDevice');
+    }
+  });
   test(
     'device cards contain only public identity and reject malformed input',
     () {
@@ -701,6 +717,8 @@ void main() {
       desktop.pen['dead'] = 5.0;
       desktop.pen['gyro'] = 'mouse';
       desktop.autoAccept.add('secret-peer');
+      final id = 'a' * 64;
+      desktop.endpoints[id] = '100.70.40.10:7777';
       desktop.layout = parseLayout(
         '[{"kind":"stick","x":0.1,"y":0.8,"code":"0","label":"L","toggle":false}]',
       );
@@ -715,6 +733,12 @@ void main() {
       final fresh = Desktop()..folder = folder;
       await fresh.restorePreferences();
       expect(fresh.autoAccept, isEmpty);
+      fresh.selectPeer(id);
+      expect(fresh.address, '100.70.40.10:7777');
+      expect(fresh.method, 'paired');
+      expect(fresh.credential, isEmpty);
+      fresh.selectPeer('b' * 64);
+      expect(fresh.address, isEmpty);
       expect(fresh.hotkey, 'T');
       expect(fresh.dark, isFalse);
       expect(fresh.video['width'], 1280);

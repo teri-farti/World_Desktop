@@ -8,7 +8,15 @@ import 'permissions.dart';
 /// Only display and input preferences belong on disk. A restored profile
 /// never authorizes a remote peer, opens a listener or enables control.
 class Preferences {
-  Preferences(this.dark, this.hotkey, this.video, this.pen, this.layout);
+  Preferences(
+    this.dark,
+    this.hotkey,
+    this.video,
+    this.pen,
+    this.layout, [
+    this.endpoints = const {},
+  ]);
+  final Map<String, String> endpoints;
   final bool dark;
   final String hotkey;
   final Json video, pen;
@@ -30,6 +38,14 @@ class Preferences {
       _video(raw['video'] is Json ? raw['video'] : {}),
       _pen(raw['pen'] is Json ? raw['pen'] : {}),
       parseLayout(jsonEncode(raw['layout'] ?? [])),
+      {
+        if (raw['endpoints'] is Json)
+          for (final entry in (raw['endpoints'] as Json).entries)
+            if (RegExp(r'^[0-9a-f]{64}$').hasMatch(entry.key) &&
+                entry.value is String &&
+                entry.value.length <= 64)
+              entry.key: entry.value as String,
+      },
     );
   }
 
@@ -79,6 +95,7 @@ class Preferences {
         'video': _video(video),
         'pen': _pen(pen),
         'layout': layout,
+        'endpoints': endpoints,
       }),
     );
     if (data.length > _limit)

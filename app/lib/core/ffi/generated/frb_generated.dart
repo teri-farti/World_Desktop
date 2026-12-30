@@ -210,6 +210,7 @@ abstract class RustLibApi extends BaseApi {
     required String deviceId,
     String? scope,
     required String address,
+    required bool autoControl,
   });
 
   Future<void> crateApiSendClipboard({
@@ -1353,6 +1354,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String deviceId,
     String? scope,
     required String address,
+    required bool autoControl,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1361,6 +1363,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(deviceId, serializer);
           sse_encode_opt_String(scope, serializer);
           sse_encode_String(address, serializer);
+          sse_encode_bool(autoControl, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1373,7 +1376,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiSaveAccessConstMeta,
-        argValues: [deviceId, scope, address],
+        argValues: [deviceId, scope, address, autoControl],
         apiImpl: this,
       ),
     );
@@ -1381,7 +1384,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiSaveAccessConstMeta => const TaskConstMeta(
     debugName: "save_access",
-    argNames: ["deviceId", "scope", "address"],
+    argNames: ["deviceId", "scope", "address", "autoControl"],
   );
 
   @override

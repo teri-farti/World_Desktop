@@ -1236,10 +1236,16 @@ fn wire__crate__api__save_access_impl(
             let api_device_id = <String>::sse_decode(&mut deserializer);
             let api_scope = <Option<String>>::sse_decode(&mut deserializer);
             let api_address = <String>::sse_decode(&mut deserializer);
+            let api_auto_control = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
-                    let output_ok = crate::api::save_access(api_device_id, api_scope, api_address)?;
+                    let output_ok = crate::api::save_access(
+                        api_device_id,
+                        api_scope,
+                        api_address,
+                        api_auto_control,
+                    )?;
                     Ok(output_ok)
                 })())
             }

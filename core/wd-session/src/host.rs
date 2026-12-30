@@ -551,8 +551,10 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
             Input::Pad(..) => return Err(Unauthorized),
             other => {
                 match &other {
-                    Input::Key { .. } => used.keyboard = true,
-                    Input::Mouse { .. } => used.mouse = true,
+                    Input::Key { .. } | Input::DesktopText(_) => used.keyboard = true,
+                    Input::Mouse { .. } | Input::DesktopPointer { .. } | Input::Wheel(_) => {
+                        used.mouse = true
+                    }
                     Input::Pen { .. } | Input::Stylus(_) => used.stylus = true,
                     _ => used.gyro = true,
                 }
@@ -736,6 +738,12 @@ impl<B: GamepadBackend, J: LocalJournal> SessionManager for Host<B, J> {
             return Err(Unauthorized);
         }
         let p = &mut s.scope.permissions;
+        if matches!(s.scope.target, Target::Physical(_))
+            && (s.tier != Tier::OwnDevice || !cfg!(windows))
+        {
+            p.keyboard = false;
+            p.mouse = false;
+        }
         if matches!(s.tier, Tier::GuestById | Tier::Friend) {
             p.bypass_input_guard = false;
             p.wake = false;
@@ -908,6 +916,8 @@ fn rejects_aliases_and_path_components() {
 fn shared_controls(first: &Scope, second: &Scope) -> bool {
     let exclusive = |p: &Permissions| p.keyboard || p.mouse || p.stylus;
     let same = match (&first.target, &second.target) {
+        // All physical monitors share a single OS cursor and keyboard focus.
+        (Target::Physical(_), Target::Physical(_)) => true,
         (Target::Window(a), Target::Game(b)) | (Target::Game(a), Target::Window(b)) => a == b,
         (a, b) => a == b,
     };
@@ -930,6 +940,10 @@ fn same_window_or_game_needs_single_keyboard_owner() {
         },
     };
     assert!(shared_controls(&a, &b));
+    a.target = Target::Physical(1);
+    b.target = Target::Physical(2);
+    assert!(shared_controls(&a, &b));
+    a.target = Target::Window(7);
     b.target = Target::Game(8);
     assert!(!shared_controls(&a, &b));
     a.target = Target::Game(8);

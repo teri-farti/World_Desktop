@@ -94,15 +94,17 @@ class Access {
   final Map<String, bool> flags;
   bool get restricted => tier == 'Friend' || tier == 'GuestById';
   bool tablet(Source s) => s.virtual && tier == 'OwnDevice';
+  bool desktop(Source s) =>
+      s.desktopInput ||
+      (Platform.isWindows && s.kind == 'Physical' && tier == 'OwnDevice');
   bool supports(Source s, String key) => switch (key) {
     'keyboard' =>
-      s.desktopInput ||
+      desktop(s) ||
           (Platform.isWindows && tablet(s) && flags['stylus'] == true),
-    'mouse' => s.desktopInput,
+    'mouse' => desktop(s),
     'stylus' => tablet(s),
     'gyro' =>
-      flags['mouse'] == true && s.desktopInput ||
-          flags['gamepad'] == true && s.pad,
+      flags['mouse'] == true && desktop(s) || flags['gamepad'] == true && s.pad,
     'gamepad' => s.pad,
     'launch_app' => s.seat,
     'transfer_window' => s.virtual && tier != 'GuestById',

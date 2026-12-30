@@ -11,6 +11,37 @@ pub struct SavedAccess {
     pub monitor: String,
     pub address: std::net::SocketAddr,
     pub permissions: Permissions,
+    pub auto_control: bool,
+}
+
+// Keep the same vault key so revocation also removes pre-1.3 grants.
+// Bincode tuples are positional. An old record never implies consent to input.
+fn decode_access(blob: &[u8]) -> Result<Option<SavedAccess>, Error> {
+    if let Some(record) = blob.strip_prefix(b"WD2") {
+        return decode(record).map_err(|_| Error::Unavailable);
+    }
+    type Legacy = (
+        DeviceId,
+        Fingerprint,
+        String,
+        std::net::SocketAddr,
+        Permissions,
+    );
+    let old: Option<Legacy> = decode(blob).map_err(|_| Error::Unavailable)?;
+    Ok(
+        old.map(|(device, fingerprint, monitor, address, mut permissions)| {
+            permissions.keyboard = false;
+            permissions.mouse = false;
+            SavedAccess {
+                device,
+                fingerprint,
+                monitor,
+                address,
+                permissions,
+                auto_control: false,
+            }
+        }),
+    )
 }
 
 fn access_name(id: DeviceId) -> String {
@@ -40,7 +71,7 @@ impl<V: Vault> Trust<V> {
         let Some(blob) = self.0.load(&access_name(c.device))? else {
             return Ok(None);
         };
-        let saved: Option<SavedAccess> = decode(&blob).map_err(|_| Error::Unavailable)?;
+        let saved = decode_access(&blob)?;
         Ok(saved.filter(|a| a.device == c.device && a.fingerprint == c.fingerprint))
     }
 
@@ -56,7 +87,8 @@ impl<V: Vault> Trust<V> {
                 return Err(Error::Untrusted);
             }
         }
-        let data = encode(&access).map_err(|_| Error::Unavailable)?;
+        let mut data = b"WD2".to_vec();
+        data.extend(encode(&access).map_err(|_| Error::Unavailable)?);
         if data.len() > 2400 {
             return Err(Error::Unavailable);
         }

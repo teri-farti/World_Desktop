@@ -236,6 +236,10 @@ class _StreamState extends State<StreamViewport> {
   int lastMark = 0;
   Rect area = Rect.zero;
   bool get input => live.control && tool == 'Ввод' && !edit;
+  bool get physical => live.target.containsKey('Physical');
+  int? contact;
+  bool rightClick = false;
+  bool initialMode = true;
   @override
   void initState() {
     super.initState();
@@ -244,7 +248,16 @@ class _StreamState extends State<StreamViewport> {
   }
 
   void sync() {
+    if (live.control && initialMode) {
+      initialMode = false;
+      if (physical &&
+          (live.permissions['mouse'] == true ||
+              live.permissions['keyboard'] == true)) {
+        tool = 'Ввод';
+      }
+    }
     if (!live.control) {
+      contact = null;
       keys.clear();
       if (tool == 'Ввод') tool = 'Zoom';
     }
@@ -290,6 +303,7 @@ class _StreamState extends State<StreamViewport> {
   }
 
   void release() {
+    contact = null;
     for (final n in keys) {
       live.input({
         'Key': {'scan': n, 'down': false},
@@ -326,6 +340,26 @@ class _StreamState extends State<StreamViewport> {
       return;
     if (input) {
       if (live.permissions['mouse'] != true) return;
+      if (physical && e.kind == PointerDeviceKind.touch) {
+        if (e is PointerDownEvent && contact == null && area.contains(p))
+          contact = e.pointer;
+        if (contact != e.pointer || area.isEmpty) return;
+        final up = e is PointerUpEvent;
+        live.input({
+          'DesktopPointer': {
+            'x': (((p.dx - area.left) / area.width).clamp(0, 1) * 65535)
+                .round(),
+            'y': (((p.dy - area.top) / area.height).clamp(0, 1) * 65535)
+                .round(),
+            'buttons': up ? 0 : (rightClick ? 2 : 1),
+          },
+        });
+        if (up) {
+          contact = null;
+          if (rightClick) setState(() => rightClick = false);
+        }
+        return;
+      }
       final d = e.delta;
       live.input({
         'Mouse': {
@@ -536,6 +570,55 @@ class _StreamState extends State<StreamViewport> {
                 },
               ),
               badge(live.control ? live.slot ?? 'Управление' : 'Наблюдатель'),
+              if (input &&
+                  physical &&
+                  live.permissions['keyboard'] == true) ...[
+                IconButton(
+                  tooltip: 'Ввести текст',
+                  icon: const Icon(Icons.keyboard),
+                  onPressed: () async {
+                    final text = await ask(c, 'Текст для активного окна ПК');
+                    if (!mounted || !input || text == null || text.isEmpty)
+                      return;
+                    if (text.length > 1024) {
+                      app.notify('За раз можно отправить до 1024 символов');
+                      return;
+                    }
+                    await live.input({'DesktopText': text});
+                  },
+                ),
+                for (final key in {
+                  'Enter': 28,
+                  'Backspace': 14,
+                  'Esc': 1,
+                  'Tab': 15,
+                }.entries)
+                  TextButton(
+                    onPressed: () {
+                      for (final down in [true, false]) {
+                        live.input({
+                          'Key': {'scan': key.value, 'down': down},
+                        });
+                      }
+                    },
+                    child: Text(key.key),
+                  ),
+              ],
+              if (input && physical && live.permissions['mouse'] == true) ...[
+                if (Platform.isAndroid)
+                  IconButton(
+                    tooltip: 'Следующее касание — правый клик',
+                    icon: const Icon(Icons.touch_app),
+                    color: rightClick ? mint : null,
+                    onPressed: () => setState(() => rightClick = !rightClick),
+                  ),
+                for (final up in [true, false])
+                  IconButton(
+                    tooltip: up ? 'Прокрутить вверх' : 'Прокрутить вниз',
+                    icon: Icon(up ? Icons.arrow_upward : Icons.arrow_downward),
+                    onPressed: () => live.input({'Wheel': up ? 120 : -120}),
+                  ),
+              ],
               IconButton(
                 tooltip: 'Аудио и микшер',
                 icon: Icon(
