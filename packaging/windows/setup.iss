@@ -1,5 +1,5 @@
 #ifndef Version
-#define Version "1.4.1"
+#define Version "1.4.2"
 #endif
 [Setup]
 AppId=WorldDesktop

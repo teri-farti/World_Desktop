@@ -20,8 +20,10 @@ class Settings extends StatelessWidget {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Запускать при входе в систему'),
-            subtitle: const Text(
-              'Открывает World Desktop для текущего пользователя. Приём включится только для устройств с постоянным доступом.',
+            subtitle: Text(
+              Platform.isWindows
+                  ? 'Запуск в трее. Крестик оставит приём для своих устройств в фоне. Для выхода нажмите правой кнопкой на значок в трее → «Завершить сеансы и выйти». Если включали до 1.4.2, выключите и включите снова.'
+                  : 'Открывает World Desktop для текущего пользователя. Приём включится только для устройств с постоянным доступом.',
             ),
             value: app.launchOnLogin,
             onChanged: app.changingStartup

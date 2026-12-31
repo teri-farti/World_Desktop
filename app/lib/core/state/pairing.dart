@@ -127,17 +127,45 @@ class PairCode {
   }
 
   Future<void> sendCard(String clientId, String publicKey) async {
-    final socket = await Socket.connect(
-      InternetAddress(ip),
-      port,
-      timeout: const Duration(seconds: 5),
-    );
+    final address = InternetAddress(ip);
+    final hint = tailIp(address)
+        ? 'Проверьте связь в Tailscale. Если вы дома, выберите Ethernet или Wi-Fi на ПК и создайте новый код.'
+        : 'Подключите телефон к Wi-Fi того же роутера. Для подключения из другой сети создайте код на ПК с адресом Tailscale.';
+    final Socket socket;
+    try {
+      socket = await Socket.connect(
+        address,
+        port,
+        timeout: const Duration(seconds: 15),
+      );
+    } on SocketException catch (e) {
+      if (const [111, 10061, 61].contains(e.osError?.errorCode)) {
+        throw FormatException(
+          'ПК отклонил подключение к $endpoint. Создайте новый код и оставьте окно с QR открытым.',
+        );
+      }
+      throw FormatException('Не удалось подключиться к $endpoint. $hint');
+    } on TimeoutException {
+      throw FormatException('Нет ответа от $endpoint. $hint');
+    }
     try {
       socket.write('$token$clientId$publicKey');
       await socket.flush();
       final response = await socket.first.timeout(const Duration(seconds: 6));
       if (response.length != 1 || response.first != 1)
         throw const FormatException('Создайте новый код на ПК.');
+    } on StateError {
+      throw const FormatException(
+        'ПК закрыл соединение. Проверьте, что QR ещё открыт, и создайте новый код.',
+      );
+    } on TimeoutException {
+      throw FormatException(
+        'Соединение с $endpoint установлено, но мастер не ответил. Создайте новый код.',
+      );
+    } on SocketException {
+      throw FormatException(
+        'Связь с $endpoint прервалась. Создайте новый код.',
+      );
     } finally {
       socket.destroy();
     }

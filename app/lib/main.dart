@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:io';
+
+import 'core/ffi/engine.dart' show native;
 
 import 'core/theme/theme.dart';
 import 'features/auth/auth.dart';
@@ -239,11 +242,19 @@ class Shell extends StatelessWidget {
     final theater = watching && a.theater;
     final compact = theater || landscape;
     return PopScope(
-      canPop: !theater,
+      canPop: !theater && !(Platform.isAndroid && a.streams.isNotEmpty),
       onPopInvokedWithResult: (popped, _) {
         if (!popped && theater) {
           a.theater = false;
           a.update();
+        } else if (!popped && Platform.isAndroid && a.streams.isNotEmpty) {
+          unawaited(
+            a.run(() async {
+              if (await native.invokeMethod<bool>('background') != true) {
+                a.notify('Для сворачивания нажмите кнопку «Домой».');
+              }
+            }),
+          );
         }
       },
       child: Scaffold(

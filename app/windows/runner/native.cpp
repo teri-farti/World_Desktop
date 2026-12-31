@@ -24,6 +24,8 @@ Install install;
 std::map<std::string, std::shared_ptr<Output>> outputs;
 std::mutex outputsLock;
 NOTIFYICONDATAW tray{};
+bool trayReady = false;
+bool keepRunning = false;
 constexpr UINT trayEvent = WM_APP + 37;
 const V& field(const Map& row, const char* key) { return row.at(V(key)); }
 const std::string& str(const Map& row, const char* key) {
@@ -285,7 +287,7 @@ void StartNative(HWND window, flutter::FlutterEngine* engine) {
   tray.uCallbackMessage = trayEvent;
   tray.hIcon = PlanetIcon(GetSystemMetrics(SM_CXSMICON));
   wcscpy_s(tray.szTip, L"World Desktop");
-  Shell_NotifyIconW(NIM_ADD, &tray);
+  trayReady = Shell_NotifyIconW(NIM_ADD, &tray) != FALSE;
   channel =
       std::make_unique<Channel>(engine->messenger(), "world.desktop/native",
                                 &flutter::StandardMethodCodec::GetInstance());
@@ -381,7 +383,12 @@ void StartNative(HWND window, flutter::FlutterEngine* engine) {
         result->Error("startup", "Проверьте длину пути к приложению");
         return;
       }
-      const std::wstring command = L"\"" + std::wstring(path) + L"\"";
+      const std::wstring previous = L"\"" + std::wstring(path) + L"\"";
+      const std::wstring command = previous + L" --tray";
+      if (command.size() >= 260) {
+        result->Error("startup", "Слишком длинный путь для запуска в трее");
+        return;
+      }
       if (auto enabled = std::get_if<bool>(&args)) {
         const auto status = *enabled
             ? RegSetKeyValueW(HKEY_CURRENT_USER, run, name, REG_SZ,
@@ -397,8 +404,9 @@ void StartNative(HWND window, flutter::FlutterEngine* engine) {
       DWORD size = sizeof(current);
       auto status = RegGetValueW(HKEY_CURRENT_USER, run, name, RRF_RT_REG_SZ,
                                  nullptr, current, &size);
-      result->Success(flutter::EncodableValue(
-          status == ERROR_SUCCESS && command == current));
+      keepRunning = status == ERROR_SUCCESS && command == current;
+      result->Success(flutter::EncodableValue(keepRunning ||
+          (status == ERROR_SUCCESS && previous == current)));
       return;
     } else if (method == "hotkey") {
       UnregisterHotKey(root, 1);
@@ -414,10 +422,19 @@ void StartNative(HWND window, flutter::FlutterEngine* engine) {
     result->Success();
   });
 }
+bool StartInTray() {
+  const auto args = GetCommandLineArguments();
+  return trayReady && std::find(args.begin(), args.end(), "--tray") != args.end();
+}
 bool HandleNative(UINT message, WPARAM w, LPARAM l) {
+  if (message == WM_CLOSE && keepRunning && trayReady && channel) {
+    ShowWindow(root, SW_HIDE);
+    return true;
+  }
   static const UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
   if (message == taskbarCreated && channel) {
-    Shell_NotifyIconW(NIM_ADD, &tray);
+    trayReady = Shell_NotifyIconW(NIM_ADD, &tray) != FALSE;
+    if (!trayReady && !IsWindowVisible(root)) ShowWindow(root, SW_RESTORE);
     return true;
   }
   if (message == WM_DROPFILES) {
@@ -439,14 +456,21 @@ bool HandleNative(UINT message, WPARAM w, LPARAM l) {
     transfer();
     return true;
   }
-  if (message == trayEvent && (l == WM_RBUTTONUP || l == WM_LBUTTONUP)) {
+  if (message == trayEvent && l == WM_LBUTTONUP) {
+    ShowWindow(root, SW_RESTORE);
+    SetForegroundWindow(root);
+    return true;
+  }
+  if (message == trayEvent && l == WM_RBUTTONUP) {
     POINT pt;
     GetCursorPos(&pt);
     HWND previous = GetForegroundWindow();
     HMENU menu = CreatePopupMenu();
     AppendMenuW(menu, MF_STRING, 1, L"Отправить активное окно");
     AppendMenuW(menu, MF_STRING, 2, L"Вернуть окно");
-    AppendMenuW(menu, MF_STRING, 3, L"World Desktop");
+    AppendMenuW(menu, MF_STRING, 3, L"Открыть World Desktop");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, 4, L"Завершить сеансы и выйти");
     SetForegroundWindow(root);
     int choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x,
                                 pt.y, 0, root, nullptr);
@@ -454,6 +478,10 @@ bool HandleNative(UINT message, WPARAM w, LPARAM l) {
     if (choice == 1 && SetForegroundWindow(previous)) transfer();
     if (choice == 2) invoke("restore", V());
     if (choice == 3) ShowWindow(root, SW_RESTORE);
+    if (choice == 4) {
+      keepRunning = false;
+      PostMessageW(root, WM_CLOSE, 0, 0);
+    }
     return true;
   }
   return false;

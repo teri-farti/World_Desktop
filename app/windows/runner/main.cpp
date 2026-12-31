@@ -25,6 +25,14 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
 
+  if (HWND existing = FindWindowW(L"WorldDesktopWindow", L"World Desktop")) {
+    if (command_line_arguments.empty()) {
+      ShowWindow(existing, SW_RESTORE);
+      SetForegroundWindow(existing);
+    }
+    ::CoUninitialize();
+    return EXIT_SUCCESS;
+  }
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
   FlutterWindow window(project);

@@ -230,6 +230,9 @@ public final class MainActivity extends FlutterActivity {
                     != 0);
             return;
           }
+          case "background":
+            result.success(!outputs.isEmpty() && moveTaskToBack(true));
+            return;
           case "pip":
             result.success(enterPictureInPictureMode(new PictureInPictureParams.Builder().build()));
             return;

@@ -292,7 +292,8 @@ class _SetupGuideState extends State<SetupGuide> {
         () => error = switch (e) {
           SocketException() when stage == _Stage.network =>
             'Порт $port занят или адрес недоступен. Проверьте сеть и обновите список.',
-          SocketException() || TimeoutException() => 'Нет связи с ПК. Проверьте Tailscale или домашний Wi-Fi и создайте новый код на ПК.',
+          SocketException() ||
+          TimeoutException() => 'Проверьте сеть и повторите попытку.',
           FormatException() => e.message,
           _ => e.toString(),
         },
@@ -620,6 +621,11 @@ class _SetupGuideState extends State<SetupGuide> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Запускать при входе в систему'),
+            subtitle: windows
+                ? const Text(
+                    'Запуск в трее. Крестик оставит программу в фоне. Для выхода откройте меню значка в трее.',
+                  )
+                : null,
             value: startup,
             onChanged: busy || app.launchOnLogin
                 ? null

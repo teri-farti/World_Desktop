@@ -732,6 +732,16 @@ class _StreamState extends State<StreamViewport> {
                   ),
               ],
               qrButton('Session ID', live.id),
+              if (Platform.isAndroid)
+                IconButton(
+                  tooltip: 'Свернуть без отключения',
+                  onPressed: () => app.run(() async {
+                    if (await native.invokeMethod<bool>('background') != true) {
+                      app.notify('Для сворачивания нажмите кнопку «Домой».');
+                    }
+                  }),
+                  icon: const Icon(Icons.minimize),
+                ),
               copy(live.id),
               IconButton(
                 tooltip: 'Отключиться',

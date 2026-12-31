@@ -91,9 +91,15 @@ public final class SessionService extends Service {
             new NotificationChannel(id, "Remote display", NotificationManager.IMPORTANCE_LOW));
         PendingIntent stop = PendingIntent.getService(this,0,
             new Intent(this,SessionService.class).setAction("stop"),PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent open = PendingIntent.getActivity(this,1,
+            new Intent(this,MainActivity.class).setAction(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE);
         Notification n = new Notification.Builder(this,id).setSmallIcon(R.drawable.ic_stat_world)
-            .setContentTitle("World Desktop").setContentText("Remote display connected")
-            .addAction(new Notification.Action.Builder(null,"Stop",stop).build())
+            .setContentTitle("World Desktop").setContentText("Подключено к ПК • Нажмите, чтобы вернуться")
+            .setContentIntent(open)
+            .addAction(new Notification.Action.Builder(null,"Отключиться",stop).build())
             .setOngoing(true).build();
         notice=n;
         startForeground(11,n,types);

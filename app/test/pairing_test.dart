@@ -143,6 +143,16 @@ void main() {
     );
     r.close();
     expect(await r.result, isNull);
+    await expectLater(
+      r.code.sendCard('de' * 32, 'df' * 32),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'endpoint',
+          contains(r.code.endpoint),
+        ),
+      ),
+    );
   });
   test('addresses survive restart without granting remote control', () async {
     final folder = await Directory.systemTemp.createTemp('wd-pair');
