@@ -7,6 +7,55 @@ import '../../core/ffi/generated/api.dart' as api;
 import '../../core/state/pairing.dart';
 import '../../core/theme/theme.dart';
 import 'auth.dart' show verify;
+import 'qr_scanner.dart';
+
+class ScanContact extends StatelessWidget {
+  const ScanContact(this.app, this.group, {super.key});
+  final Desktop app;
+  final String group;
+
+  Future<void> scan(BuildContext context) async {
+    final raw = await scanQr(
+      context,
+      group == 'OwnDevice' ? ScanMode.both : ScanMode.contact,
+    );
+    if (!context.mounted || raw == null) return;
+    if (raw.startsWith('wd://pair')) {
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => SetupGuide(app, scanned: raw),
+      );
+      return;
+    }
+    final card = readDevice(raw);
+    if (card.id == app.id) throw 'Сканируйте карточку другого устройства.';
+    if (!await verify(context, app, card.id, card.key!) || !context.mounted)
+      return;
+    if (app.contacts.any((p) => p['device_id'] == card.id)) {
+      app.notify('Устройство уже в контактах.');
+      return;
+    }
+    final name = await ask(context, 'Имя контакта');
+    if (name == null || name.trim().isEmpty) return;
+    await api.rememberPeer(
+      deviceId: card.id,
+      account: name.trim(),
+      tier: group,
+    );
+    await app.reloadContacts();
+    app.notify('Контакт добавлен');
+  }
+
+  @override
+  Widget build(BuildContext context) => FilledButton.icon(
+    onPressed: app.connected && !app.busy
+        ? () => app.run(() => scan(context))
+        : null,
+    icon: const Icon(Icons.qr_code_scanner),
+    label: const Text('Сканировать QR'),
+  );
+}
 
 class SetupEntry extends StatelessWidget {
   const SetupEntry(this.app, {this.shortcuts = false, super.key});
@@ -34,12 +83,13 @@ class SetupEntry extends StatelessWidget {
         gap,
         Text(
           Platform.isAndroid
-              ? 'Откройте мастер на ПК. Вставьте его код сюда и сверьте отпечатки.'
+              ? 'Откройте мастер на ПК. Отсканируйте QR и сверьте отпечатки.'
               : 'Добавьте телефон или второй компьютер. Мастер подберёт адрес и покажет, что нажать на каждом устройстве.',
         ),
       ],
       gap,
       chips([
+        if (Platform.isAndroid) ScanContact(app, 'OwnDevice'),
         FilledButton.icon(
           icon: const Icon(Icons.add_link),
           label: Text(
@@ -182,7 +232,8 @@ class _WakeHelpState extends State<WakeHelp> {
 enum _Stage { role, network, export, grant, done, paste, connect }
 
 class SetupGuide extends StatefulWidget {
-  const SetupGuide(this.app, {super.key});
+  const SetupGuide(this.app, {this.scanned, super.key});
+  final String? scanned;
   final Desktop app;
   @override
   State<SetupGuide> createState() => _SetupGuideState();
@@ -209,6 +260,16 @@ class _SetupGuideState extends State<SetupGuide> {
   Source? monitor;
   List<Source> monitors = [];
   bool get windows => Platform.isWindows;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.scanned != null) {
+      name = 'Домашний ПК';
+      input.text = widget.scanned!;
+      stage = _Stage.paste;
+    }
+  }
 
   @override
   void dispose() {
@@ -498,7 +559,7 @@ class _SetupGuideState extends State<SetupGuide> {
         return [
           title('Передайте код на другое устройство'),
           const Text(
-            'Откройте там «Подключиться к ПК» и вставьте код. Можно скопировать текст QR внешней камерой.',
+            'На телефоне нажмите «Сканировать QR». На втором ПК выберите «Подключиться к ПК» и вставьте код.',
           ),
           gap,
           action('Скопировать код ПК', Icons.copy, () async {
@@ -599,12 +660,17 @@ class _SetupGuideState extends State<SetupGuide> {
         ];
       case _Stage.paste:
         return [
-          title('Вставьте код с компьютера'),
+          title(input.text.isEmpty ? 'Код с компьютера' : 'Проверьте код ПК'),
           const Text(
             'Адрес, порт и ключ заполнятся автоматически. Затем сравните отпечаток с экраном ПК.',
           ),
           gap,
           field('Название ПК', name, (v) => name = v),
+          if (Platform.isAndroid)
+            action('Сканировать QR', Icons.qr_code_scanner, () async {
+              final raw = await scanQr(context, ScanMode.pairing);
+              if (mounted && raw != null) input.text = raw;
+            }),
           gap,
           TextField(
             controller: input,

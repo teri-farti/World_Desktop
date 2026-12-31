@@ -4,8 +4,59 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:world_desktop/core/state/pairing.dart';
 import 'package:world_desktop/core/theme/theme.dart';
 import 'package:world_desktop/features/auth/setup_guide.dart';
+import 'package:world_desktop/features/auth/qr_scanner.dart';
 
 void main() {
+  final card = deviceCard('aa' * 32, 'bc' * 32);
+  final link = PairCode(
+    '100.80.2.3',
+    7777,
+    '01' * 16,
+    'ab' * 32,
+    'ca' * 32,
+    null,
+  ).link;
+  test('QR routes complete cards and pairing codes to the right flow', () {
+    expect(scannedCode(card, ScanMode.contact), card);
+    expect(scannedCode(link, ScanMode.pairing), link);
+    expect(scannedCode(card, ScanMode.both), card);
+    expect(scannedCode(link, ScanMode.both), link);
+    expect(scannedCode(link, ScanMode.contact), isNull);
+    expect(scannedCode(card, ScanMode.pairing), isNull);
+  });
+  test(
+    'QR ignores incomplete cards, PINs, external links and ambiguous fields',
+    () {
+      for (final raw in [
+        null,
+        '12345678',
+        'aa' * 32,
+        'https://example.org',
+        'wd://device?id=${'ab' * 32}',
+        '$card&key=${'cd' * 32}',
+        '$card#fragment',
+        link.replaceFirst('7777', '80'),
+        '$link&ip=127.0.0.1',
+        'a' * 513,
+      ]) {
+        expect(scannedCode(raw, ScanMode.both), isNull);
+      }
+    },
+  );
+  testWidgets('scanned pairing code waits for review before sending', (
+    t,
+  ) async {
+    final app = Desktop();
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: SetupGuide(app, scanned: link)),
+      ),
+    );
+    expect(find.text(link), findsOneWidget);
+    expect(find.text('Сверить и отправить запрос'), findsOneWidget);
+    expect(app.contacts, isEmpty);
+    expect(app.endpoints, isEmpty);
+  });
   test('phone and PC each get their own port even on different adapters', () {
     expect(nextPort([]), 7777);
     expect(nextPort(['100.99.0.2:7777']), 7778);

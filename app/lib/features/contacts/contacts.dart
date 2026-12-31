@@ -491,6 +491,7 @@ class _ContactsState extends State<Contacts> {
       choices(groups, group, (v) => setState(() => group = v)),
       if (group == 'OwnDevice') SetupEntry(app),
       chips([
+        if (Platform.isAndroid && group != 'OwnDevice') ScanContact(app, group),
         FilledButton.icon(
           onPressed: () => app.run(add),
           icon: const Icon(Icons.person_add_alt),

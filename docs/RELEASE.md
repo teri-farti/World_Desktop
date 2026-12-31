@@ -29,7 +29,7 @@ cargo install flutter_rust_bridge_codegen --version 2.11.1 --locked
 sudo apt install build-essential clang cmake ninja-build pkg-config libgtk-3-dev libepoxy-dev libx11-dev libavcodec-dev libavutil-dev libdrm-dev libopus-dev libpipewire-0.3-dev dpkg-dev ffmpeg
 # Установите appimagetool под архитектуру хоста в PATH.
 bash scripts/build.sh linux
-sudo apt install ./dist/world-desktop-1.4.0-$(dpkg --print-architecture).deb
+sudo apt install ./dist/world-desktop-1.4.1-$(dpkg --print-architecture).deb
 sudo usermod -aG wd-input,render "$USER"
 ```
 
