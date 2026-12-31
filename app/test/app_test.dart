@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:world_desktop/features/session/session.dart';
+import 'package:world_desktop/features/settings/settings.dart';
 import 'package:world_desktop/features/session/audio.dart';
 import 'package:world_desktop/features/session/exchange.dart';
 import 'package:world_desktop/features/session/stream_view.dart';
@@ -59,6 +60,55 @@ class _InputSession extends Live {
 }
 
 void main() {
+  testWidgets('latency preset refreshes fields and keeps device options', (
+    t,
+  ) async {
+    final app = Desktop();
+    app.video.addAll({
+      'backend': 'qsv',
+      'software_fallback': false,
+      'grace': 42,
+      'codec': 'Av1',
+      'chroma': '444',
+      'adaptive': false,
+      'fps': 120,
+    });
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(600, 1600);
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StreamBuilder<int>(
+            stream: app.stream,
+            builder: (_, _) => Settings(app),
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.text('Чёткий текст · 1080p'));
+    await t.pumpAndSettle();
+    expect(find.text('1920'), findsOneWidget);
+    await t.tap(find.text('Низкая задержка · 720p'));
+    await t.pumpAndSettle();
+    for (final value in ['1280', '720', '3500']) {
+      expect(find.text(value), findsOneWidget);
+    }
+    expect(app.video, {
+      'width': 1280,
+      'height': 720,
+      'max_kbps': 3500,
+      'fps': 60,
+      'codec': 'H264',
+      'chroma': '420',
+      'adaptive': true,
+      'backend': 'qsv',
+      'software_fallback': false,
+      'grace': 42,
+    });
+    await t.pumpWidget(const SizedBox.shrink());
+    await app.close();
+  });
   testWidgets('offline editor adds and moves a button on a phone', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(720, 360);
@@ -317,6 +367,13 @@ void main() {
     expect(frameWindow(5000, 60), 2);
     expect(frameWindow(20000, 60), 3);
     expect(frameWindow(90000, 120), 3);
+    expect(frameWindow(5000, 60, pathRttUs: 5000), 2);
+    expect(frameWindow(41000, 60, pathRttUs: 40000), 4);
+    expect(frameWindow(52000, 60, pathRttUs: 52000), 5);
+    expect(frameWindow(140000, 60, pathRttUs: 40000), 4);
+    expect(frameWindow(140000, 60, pathRttUs: 40000, congested: true), 3);
+    expect(frameWindow(75000, 60, pathRttUs: 75000), 6);
+    expect(frameWindow(500000, 240, pathRttUs: 200000), 6);
   });
   test('physical desktop input remains restricted to Windows owners', () {
     const monitor = Source('Physical', 9, 'Monitor');
@@ -495,7 +552,9 @@ void main() {
         'bitrate_kbps': 6000,
         'reason': 'PacketLoss',
       },
-      'profile': {'codec': 'H264'},
+      'profile': {'codec': 'H264', 'width': 1280, 'height': 720},
+      'frame_window': 3,
+      'congested': true,
       'encoder': 'Nvenc',
       'decoder': 'D3D11',
       'loss': 32,
@@ -512,6 +571,10 @@ void main() {
     };
     await t.pumpWidget(wrap(TelemetryHud(data, expanded: true)));
     expect(find.textContaining('100 FPS    18.0 мс'), findsOneWidget);
+    expect(
+      find.textContaining('1280×720  •  Запросов: 3  •  Рост RTT'),
+      findsOneWidget,
+    );
     expect(find.text('ABR: Потери пакетов 3.2%'), findsOneWidget);
     expect(find.text('Декодирование'), findsOneWidget);
     expect(find.textContaining('Opus 124 кбит/с'), findsOneWidget);

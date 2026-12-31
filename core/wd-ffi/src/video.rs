@@ -53,6 +53,7 @@ fn encode(p: &mut Pipeline, job: &Job) -> ResultOf<Encoded> {
 
 pub(super) struct Requests {
     pending: u8,
+    limit: u8,
     idr: bool,
     pub(super) due: Instant,
     started: Instant,
@@ -67,6 +68,7 @@ impl Default for Requests {
         let now = Instant::now();
         Self {
             pending: 0,
+            limit: super::LEGACY_WINDOW,
             idr: false,
             due: now,
             started: now,
@@ -79,6 +81,15 @@ impl Default for Requests {
 }
 
 impl Requests {
+    pub fn pong(&mut self, nonce: u64) -> u64 {
+        self.feedback(nonce);
+        let reply = super::window_reply(nonce);
+        if reply != nonce {
+            self.limit = super::WAN_WINDOW;
+        }
+        reply
+    }
+
     pub fn feedback(&mut self, nonce: u64) {
         let rtt = ((nonce >> 32) & 0xFF_FFFF) as u32;
         if nonce >> 56 != super::RTT_TAG || !(1..=10_000_000).contains(&rtt) {
@@ -87,6 +98,15 @@ impl Requests {
         // A single slow Pong must not be interpreted by per-frame ABR
         // as a sustained queue. React to two elevated samples in a row.
         self.tcp_rtt = self.previous_rtt.replace(rtt).unwrap_or(rtt).min(rtt);
+    }
+
+    fn consume_tcp_spike(&mut self, stats: &Telemetry) {
+        // A congestion decision restarts FFmpeg. Don't apply that same
+        // heartbeat again if the next one is delayed by several frame periods.
+        // Keep a different sample that arrived while this job was running.
+        if stats.reason == wd_protocol::AbrReason::RttSpike && self.tcp_rtt == stats.rtt_us {
+            self.tcp_rtt = 0;
+        }
     }
 
     pub fn running(&self) -> bool {
@@ -157,6 +177,9 @@ impl Requests {
                 ready = async { self.result.as_mut().unwrap().await }, if busy => {
                     self.result = None;
                     let encoded = ready.map_err(error)??;
+                    if encoded.loss.is_none() {
+                        self.consume_tcp_spike(&encoded.stats);
+                    }
                     // Compensate for timer rounding without accumulating catch-up work.
                     let period = Duration::from_secs_f64(1.0 / encoded.profile.fps as f64);
                     self.due = if self.started.duration_since(due) < period / 2 {
@@ -175,7 +198,7 @@ impl Requests {
                 }
                 message = peer.read() => match message.map_err(error)? {
                     request @ (Message::NextFrame | Message::RequestIdr) => {
-                        if self.pending + u8::from(busy) >= 3 {
+                        if self.pending + u8::from(busy) >= self.limit {
                             return Err("Too many frame requests".into());
                         }
                         self.pending += 1;
@@ -185,6 +208,48 @@ impl Requests {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn delayed_heartbeat_cannot_repeatedly_restart_encoder() {
+    use wd_net::AdaptiveBitrate;
+    use wd_protocol::AbrReason;
+    let mut video = Requests::default();
+    let mut abr = wd_net::Abr::new(VideoProfile {
+        width: 1920,
+        height: 1080,
+        fps: 60,
+        max_kbps: 6000,
+        adaptive: true,
+        codec: wd_protocol::Codec::H264,
+    })
+    .unwrap();
+    let mut stats = Telemetry {
+        frame: 0,
+        capture_us: 0,
+        encode_us: 6000,
+        rtt_us: 0,
+        jitter_us: 0,
+        decode_us: 0,
+        render_us: 0,
+        bitrate_kbps: 6000,
+        reason: AbrReason::Stable,
+    };
+    for (sample, expected) in [
+        (40_000, 6000),
+        (140_000, 6000),
+        (140_000, 4800),
+        (140_000, 3840),
+    ] {
+        video.feedback(super::heartbeat(stats.frame, sample));
+        for _ in 0..24 {
+            stats.frame += 1;
+            stats.rtt_us = video.tcp_rtt;
+            stats.reason = abr.update(&stats, 0).reason;
+            video.consume_tcp_spike(&stats);
+        }
+        assert_eq!(abr.profile().max_kbps, expected);
     }
 }
 

@@ -240,7 +240,16 @@ fn desktop_frame(
 ) -> io::Result<(Instant, Instant, Pixels)> {
     match update {
         Ok((start, ready, image)) if image.valid() => {
-            *previous = Some(image.clone());
+            // Reuse the idle-frame cache at the current resolution. A 1440p
+            // stream would otherwise allocate a second 14 MiB buffer per frame.
+            if let Some(last) = previous
+                .as_mut()
+                .filter(|last| (last.width, last.height) == (image.width, image.height))
+            {
+                last.bgra.copy_from_slice(&image.bgra);
+            } else {
+                *previous = Some(image.clone());
+            }
             Ok((start, ready, image))
         }
         Err(e) if e.kind() == io::ErrorKind::TimedOut => {
@@ -267,9 +276,14 @@ fn unchanged_desktop_survives_timeout_but_never_reuses_a_revoked_frame() {
     assert!(desktop_frame(&mut capture.previous, idle()).is_err());
     let now = Instant::now();
     desktop_frame(&mut capture.previous, Ok((now, now, pixels.clone()))).unwrap();
+    let storage = capture.previous.as_ref().unwrap().bgra.as_ptr();
+    let mut changed = pixels.clone();
+    changed.bgra[1] = 9;
+    desktop_frame(&mut capture.previous, Ok((now, now, changed.clone()))).unwrap();
+    assert_eq!(storage, capture.previous.as_ref().unwrap().bgra.as_ptr());
     assert_eq!(
         desktop_frame(&mut capture.previous, idle()).unwrap().2.bgra,
-        pixels.bgra
+        changed.bgra
     );
     assert!(desktop_frame(
         &mut capture.previous,

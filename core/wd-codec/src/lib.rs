@@ -103,6 +103,7 @@ impl Encoder {
         chroma: Chroma,
         input: (u32, u32),
         inter: bool,
+        nvenc_low_delay: bool,
     ) -> io::Result<Self> {
         let mut cmd = ffmpeg();
         if b == Backend::VaApi {
@@ -128,6 +129,12 @@ impl Encoder {
                 return Err(io::ErrorKind::Unsupported.into());
             }
             format!("scale={}:{}{flags},format=nv12,hwupload", p.width, p.height)
+        } else if nvenc_low_delay && input.0 > p.width && input.1 > p.height {
+            // Scale BGRA on the encoder GPU, avoiding a CPU resize + conversion.
+            format!(
+                "hwupload_cuda,scale_cuda={}:{}:interp_algo=bilinear",
+                p.width, p.height
+            )
         } else if input == (p.width, p.height) && inter && b == Backend::Nvenc {
             // NVENC accepts BGRA directly. Avoid a full CPU color conversion.
             "null".into()
@@ -194,6 +201,11 @@ impl Encoder {
                 cmd.args(["-tune", "ull", "-zerolatency", "1", "-delay", "0"]);
                 if inter {
                     cmd.args(["-preset", "p1", "-rc", "vbr", "-rc-lookahead", "0"]);
+                    if nvenc_low_delay {
+                        // Spatial rate estimation within the same frame reduces
+                        // bursts without buffering any future reference frames.
+                        cmd.args(["-multipass", "qres"]);
+                    }
                 }
             }
             Backend::Qsv => {
@@ -278,6 +290,7 @@ impl Encoder {
 }
 pub struct Ffmpeg {
     backend: Backend,
+    basic_nvenc: bool,
     profile: VideoProfile,
     streaming: bool,
     fallback: bool,
@@ -292,6 +305,7 @@ impl Ffmpeg {
         profile.validate()?;
         Ok(Self {
             backend,
+            basic_nvenc: false,
             profile,
             streaming: false,
             fallback: false,
@@ -317,6 +331,9 @@ impl Ffmpeg {
     }
     fn inter(&self) -> bool {
         self.streaming && self.profile.codec == Codec::H264 && self.chroma == Chroma::Yuv420
+    }
+    fn nvenc_low_delay(&self) -> bool {
+        self.backend == Backend::Nvenc && self.inter() && !self.basic_nvenc
     }
     pub fn reconfigure(&mut self, profile: VideoProfile) -> io::Result<()> {
         profile.validate()?;
@@ -356,6 +373,7 @@ impl Ffmpeg {
                 self.chroma,
                 input,
                 self.inter(),
+                self.nvenc_low_delay(),
             )?);
         }
         self.worker
@@ -472,10 +490,20 @@ fn half_size(pix: Pixels) -> Pixels {
     let width = pix.width / 2;
     let height = pix.height / 2;
     let row = width as usize * 8;
-    let mut bgra = Vec::with_capacity(row * height as usize / 2);
-    for pair in pix.bgra.chunks_exact(row * 2) {
+    let mut bgra = vec![0; row * height as usize / 2];
+    for (pair, output) in pix
+        .bgra
+        .chunks_exact(row * 2)
+        .zip(bgra.chunks_exact_mut(row / 2))
+    {
         let (top, bottom) = pair.split_at(row);
-        for (&a, &b) in top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0) {
+        for ((&a, &b), dst) in top
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(bottom.as_chunks::<8>().0)
+            .zip(output.as_chunks_mut::<4>().0)
+        {
             let a = u64::from_le_bytes(a);
             let b = u64::from_le_bytes(b);
             let average = |a: u64, b: u64| {
@@ -484,7 +512,7 @@ fn half_size(pix: Pixels) -> Pixels {
                 ((sum + (sum >> 32) + 0x0002_0002) >> 2) as u32 & 0x00ff_00ff
             };
             let pixel = average(a, b) | (average(a >> 8, b >> 8) << 8);
-            bgra.extend_from_slice(&pixel.to_le_bytes());
+            *dst = pixel.to_le_bytes();
         }
     }
     Pixels {
@@ -540,16 +568,23 @@ impl VideoCodec for Ffmpeg {
             .worker
             .as_ref()
             .is_none_or(|w| w.input != (pix.width, pix.height));
-        let retry =
-            (cold && self.fallback && self.backend != Backend::Software).then(|| pix.clone());
+        let retry = cold && self.backend != Backend::Software;
+        let backup = (retry && (self.nvenc_low_delay() || self.fallback)).then(|| pix.clone());
         let started = std::time::Instant::now();
-        let data = match (self.push(pix), retry) {
-            (Err(_), Some(backup)) => {
-                self.backend = Backend::Software;
-                self.push(backup)?
+        let mut result = self.push(pix);
+        if let Some(backup) = backup {
+            if result.is_err() && self.nvenc_low_delay() {
+                // Older FFmpeg/driver pairs can have h264_nvenc without
+                // scale_cuda or multipass. Keep hardware encoding first.
+                self.basic_nvenc = true;
+                result = self.push(backup.clone());
             }
-            (other, _) => other?,
-        };
+            if result.is_err() && self.fallback {
+                self.backend = Backend::Software;
+                result = self.push(backup);
+            }
+        }
+        let data = result?;
         if !cold {
             self.observe_time(started.elapsed());
         }

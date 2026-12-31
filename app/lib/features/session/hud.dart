@@ -112,6 +112,10 @@ class TelemetryHud extends StatelessWidget {
               Text(
                 "${data['profile']['codec']}  •  ${data['encoder']} / ${data['decoder']}",
               ),
+              if (data['frame_window'] != null)
+                Text(
+                  "${data['profile']['width']}×${data['profile']['height']}  •  Запросов: ${data['frame_window']}${data['congested'] == true ? '  •  Рост RTT' : ''}",
+                ),
               const Text(
                 'Оценка по сумме этапов с полным RTT',
                 style: TextStyle(color: Colors.white60, fontSize: 11),

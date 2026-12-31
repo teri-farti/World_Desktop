@@ -915,7 +915,7 @@ async fn serve(
             }
             Message::Ping(n) => {
                 #[cfg(any(windows, target_os = "linux"))]
-                video.feedback(n);
+                let n = video.pong(n);
                 tokio::time::timeout(Duration::from_secs(5), peer.send(&Message::Pong(n)))
                     .await
                     .map_err(error)?
@@ -1433,6 +1433,65 @@ enum Packet {
 // Ping/Pong echo an opaque u64. Tag the high byte to distinguish feedback
 // from legacy millisecond timestamps. A 24-bit sample covers the 10s timeout.
 const RTT_TAG: u64 = 0xD1;
+const LEGACY_WINDOW: u8 = 3;
+const WAN_WINDOW: u8 = 6;
+// Probe once on the encrypted channel. A legacy host simply echoes the
+// entire nonce. Only the exact tagged response enables additional credits.
+const WINDOW_PROBE: u64 = 0xD257_4406;
+const WINDOW_ACK: u64 = 0xD357_4406;
+fn window_reply(nonce: u64) -> u64 {
+    if nonce >> 32 == WINDOW_PROBE {
+        (WINDOW_ACK << 32) | (nonce & 0xFFFF_FFFF)
+    } else {
+        nonce
+    }
+}
+
+#[derive(Default)]
+struct DeliveryWindow {
+    negotiated: bool,
+    recent: [u32; 6],
+}
+impl DeliveryWindow {
+    fn observe(&mut self, sent: u64, reply: u64, rtt: u32) -> ResultOf<()> {
+        if sent != reply {
+            if window_reply(sent) != reply {
+                return Err("Heartbeat mismatch".into());
+            }
+            self.negotiated = true;
+        }
+        self.recent.rotate_right(1);
+        self.recent[0] = rtt.max(1);
+        Ok(())
+    }
+
+    fn limit(&self) -> u8 {
+        if self.negotiated {
+            WAN_WINDOW
+        } else {
+            LEGACY_WINDOW
+        }
+    }
+
+    // Two samples before ramp-up. A single delayed Pong must not grow
+    // the window and feed a queue that is already congested.
+    fn path_rtt(&self) -> Option<u32> {
+        if !self.negotiated || self.recent[1] == 0 {
+            return None;
+        }
+        self.recent.iter().copied().filter(|v| *v != 0).min()
+    }
+
+    fn congested(&self) -> bool {
+        // Use the same threshold as TCP ABR, and ignore an isolated slow Pong.
+        self.path_rtt().is_some_and(|floor| {
+            self.recent[..2]
+                .iter()
+                .all(|&rtt| rtt > floor.saturating_add(35_000))
+        })
+    }
+}
+
 fn heartbeat(now_ms: u64, rtt_us: u32) -> u64 {
     (RTT_TAG << 56) | (u64::from(rtt_us.min(0xFF_FFFF)) << 32) | (now_ms & 0xFFFF_FFFF)
 }
@@ -1465,6 +1524,8 @@ async fn client_loop(
     let mut last_rtt = 0u32;
     let mut jitter = 0;
     let mut ping = None::<(u64, Instant)>;
+    let mut window = DeliveryWindow::default();
+    let mut probe = true;
     let mut next_ping = tokio::time::Instant::now();
     let mut header = None;
     let mut outstanding = 0u8;
@@ -1475,7 +1536,15 @@ async fn client_loop(
         let waiting = ping.is_some() || outstanding != 0 || waking;
         let request = tokio::select! {
             _ = tokio::time::sleep_until(deadline), if waiting => return Err("Video or heartbeat timed out".into()),
-            _ = tokio::time::sleep_until(next_ping), if ping.is_none() => Request::Send(Message::Ping(heartbeat(wd_session::now_ms(), last_rtt))),
+            _ = tokio::time::sleep_until(next_ping), if ping.is_none() => {
+                let now = wd_session::now_ms();
+                let nonce = if std::mem::take(&mut probe) {
+                    (WINDOW_PROBE << 32) | (now & 0xFFFF_FFFF)
+                } else {
+                    heartbeat(now, last_rtt)
+                };
+                Request::Send(Message::Ping(nonce))
+            },
             request = queue.recv() => match request {
                 Some(r) => r,
                 None => return Ok(()),
@@ -1488,11 +1557,11 @@ async fn client_loop(
                     }
                     Packet::Header(Message::Pong(v)) => {
                         let Some((n,start)) = ping.take() else { return Err("Unexpected heartbeat".into()) };
-                        if n != v { return Err("Heartbeat mismatch".into()); }
                         let rtt = wd_session::micros(start.elapsed());
+                        window.observe(n, v, rtt)?;
                         jitter = if last_rtt == 0 { 0 } else { last_rtt.abs_diff(rtt) };
                         last_rtt = rtt;
-                        let interval = if outstanding > 0 { 250 } else { 2000 };
+                        let interval = if outstanding == 0 { 2000 } else if window.negotiated { 150 } else { 250 };
                         next_ping = tokio::time::Instant::now() + Duration::from_millis(interval);
                     }
                     Packet::Header(view @ Message::View { .. }) if outstanding > 0 => header = Some(view),
@@ -1527,7 +1596,13 @@ async fn client_loop(
                         };
                         resync = false;
                         audio.video(pts_us);
-                        emit(json!({"session":session,"texture":texture,"software":display.software,"encoder":encoder,"loss":loss_per_mille,"control":controlling,"slot":pad,"marks":marks,"profile":profile,"chroma":chroma,"telemetry":stats,"ms":stats.milliseconds(),"latency":latency(&stats)}));
+                        emit(json!({
+                            "session":session, "texture":texture, "software":display.software,
+                            "encoder":encoder, "loss":loss_per_mille, "control":controlling,
+                            "slot":pad, "marks":marks, "profile":profile, "chroma":chroma,
+                            "telemetry":stats, "ms":stats.milliseconds(), "latency":latency(&stats),
+                            "window_rtt_us":window.path_rtt(), "congested":window.congested()
+                        }));
                     }
                     _ => return Err("Unexpected stream response".into()),
                 }
@@ -1563,8 +1638,12 @@ async fn client_loop(
         };
         match &msg {
             Message::NextFrame | Message::RequestIdr => {
-                if outstanding >= 3 {
+                if outstanding >= window.limit() {
                     continue;
+                }
+                if outstanding == 0 && ping.is_none() {
+                    next_ping =
+                        next_ping.min(tokio::time::Instant::now() + Duration::from_millis(250));
                 }
                 outstanding += 1;
             }
@@ -1616,6 +1695,78 @@ mod tests {
         let (client, _a) = client.unwrap().with_audio().unwrap();
         let (server, _b) = server.unwrap().with_audio().unwrap();
         (client, server, addr)
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn window_requires_explicit_ack_and_filters_spikes() {
+        let probe = (WINDOW_PROBE << 32) | 12345;
+        let mut client = DeliveryWindow::default();
+        let mut host = video::Requests::default();
+        let regular = heartbeat(98, 40_000);
+        assert_eq!(host.pong(regular), regular);
+        assert_eq!(host.pong(123), 123);
+        assert!(client.observe(probe, host.pong(probe) ^ 1, 40_000).is_err());
+        assert!(client.observe(regular, regular ^ 1, 40_000).is_err());
+        client.observe(probe, probe, 40_000).unwrap();
+        client.observe(regular, regular, 75_000).unwrap();
+        assert_eq!(client.limit(), LEGACY_WINDOW);
+        assert_eq!(client.path_rtt(), None);
+
+        let mut client = DeliveryWindow::default();
+        client.observe(probe, host.pong(probe), 40_000).unwrap();
+        assert_eq!(client.path_rtt(), None);
+        assert_eq!(client.limit(), WAN_WINDOW);
+        client.observe(regular, regular, 140_000).unwrap();
+        assert_eq!(client.path_rtt(), Some(40_000));
+        assert!(!client.congested());
+        client.observe(regular, regular, 110_000).unwrap();
+        assert!(client.congested());
+        for _ in 0..6 {
+            client.observe(regular, regular, 75_000).unwrap();
+        }
+        assert_eq!(client.path_rtt(), Some(75_000));
+        assert!(!client.congested());
+        client.observe(regular, regular, 5_000).unwrap();
+        assert_eq!(client.path_rtt(), Some(5_000));
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[tokio::test]
+    async fn encrypted_window_is_bounded_and_allows_input() {
+        for limit in [LEGACY_WINDOW, WAN_WINDOW] {
+            let (mut client, mut server, _) = tcp_pair().await;
+            let mut video = video::Requests::default();
+            video.due = Instant::now() + Duration::from_secs(5);
+            if limit == WAN_WINDOW {
+                let nonce = WINDOW_PROBE << 32 | 3;
+                client.send(&Message::Ping(nonce)).await.unwrap();
+                let video::Event::Command(Message::Ping(v)) =
+                    video.next(&mut server).await.unwrap()
+                else {
+                    panic!("missing window probe")
+                };
+                server.send(&Message::Pong(video.pong(v))).await.unwrap();
+                assert!(
+                    matches!(client.read().await.unwrap(), Message::Pong(n) if n == window_reply(nonce))
+                );
+            }
+            for _ in 0..limit {
+                client.send(&Message::NextFrame).await.unwrap();
+            }
+            client
+                .send(&Message::Input(wd_input::Input::Wheel(1)))
+                .await
+                .unwrap();
+            assert!(matches!(
+                video.next(&mut server).await.unwrap(),
+                video::Event::Command(Message::Input(wd_input::Input::Wheel(1)))
+            ));
+            client.send(&Message::NextFrame).await.unwrap();
+            assert!(
+                matches!(video.next(&mut server).await, Err(e) if e == "Too many frame requests")
+            );
+        }
     }
 
     #[cfg(any(windows, target_os = "linux"))]

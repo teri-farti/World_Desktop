@@ -48,10 +48,13 @@ class Trail extends ChangeNotifier {
   }
 }
 
-// Overlap capture/encode with delivery even on a LAN. Keep the existing
-// three-credit limit so older hosts keep accepting these clients.
-int frameWindow(int rttUs, int fps) =>
-    (2 + (rttUs * fps ~/ 1000000)).clamp(2, 3);
+// Cover the path's flight time plus capture/encode. Only a negotiated host
+// supplies a recent RTT floor. Older peers still accept at most three credits.
+int frameWindow(int rttUs, int fps, {int? pathRttUs, bool congested = false}) =>
+    (2 + ((pathRttUs ?? rttUs) * fps ~/ 1000000)).clamp(
+      2,
+      pathRttUs == null || congested ? 3 : 6,
+    );
 
 /// Video is independent of navigation. Only a format/control change or a
 /// software frame rebuilds the viewport. HUD updates are throttled separately.
@@ -164,6 +167,8 @@ class Live extends ChangeNotifier {
       final sample = _confirmed ?? event;
       hud.value = {
         ...sample,
+        if (Platform.isAndroid && sample['texture'] != null)
+          'frame_window': _window,
         if (listening && audioMetrics != null) 'audio_metrics': audioMetrics,
         'confirmed': _confirmed != null,
         'history': List<double>.of(history),
@@ -262,6 +267,8 @@ class Live extends ChangeNotifier {
       final targetWindow = frameWindow(
         event['telemetry']['rtt_us'] ?? 0,
         profile['fps'] ?? 60,
+        pathRttUs: event['window_rtt_us'],
+        congested: event['congested'] == true,
       );
       if (!idr && _window > targetWindow) {
         _window--;
