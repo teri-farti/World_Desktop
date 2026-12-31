@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/services.dart';
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
 
 import '../../core/ffi/engine.dart';
 import '../../core/ffi/generated/api.dart' as api;
@@ -226,7 +227,7 @@ class StreamViewport extends StatefulWidget {
 }
 
 class _StreamState extends State<StreamViewport> {
-  final view = GlobalKey(), cursor = ValueNotifier<Offset?>(null);
+  final view = GlobalKey();
   final transform = TransformationController();
   final keys = <int>{};
   Live get live => widget.live;
@@ -243,7 +244,10 @@ class _StreamState extends State<StreamViewport> {
   int lastMark = 0;
   Rect area = Rect.zero;
   bool get input => live.control && tool == 'Ввод' && !edit;
-  bool get physical => live.target.containsKey('Physical');
+  bool get desktop =>
+      live.target.containsKey('Physical') ||
+      live.target.containsKey('VirtualDisplay');
+  bool get absolutePointer => desktop || live.target.containsKey('Game');
   int? contact;
   bool rightClick = false;
   bool initialMode = true;
@@ -251,19 +255,7 @@ class _StreamState extends State<StreamViewport> {
   void initState() {
     super.initState();
     live.addListener(sync);
-    cursor.value = live.desktopCursor.value;
-    live.desktopCursor.addListener(trackDesktopCursor);
     sync();
-  }
-
-  void trackDesktopCursor() {
-    if (contact == null &&
-        pending == null &&
-        !pinching &&
-        !edit &&
-        (input || tool == 'Zoom')) {
-      cursor.value = live.desktopCursor.value;
-    }
   }
 
   void sync() {
@@ -276,6 +268,7 @@ class _StreamState extends State<StreamViewport> {
       }
     }
     if (!live.control) {
+      initialMode = true;
       fingers.clear();
       pinching = false;
       pending = null;
@@ -288,6 +281,7 @@ class _StreamState extends State<StreamViewport> {
       await native.invokeMethod('input', {
         'id': input ? live.id : '',
         ...app.pen,
+        'slot': live.permissions['gamepad'] == true ? live.slot : null,
         'enabled': app.pen['enabled'] && live.permissions['stylus'] == true,
         if (live.permissions['gyro'] != true ||
             app.pen['gyro'] == 'pad' && live.permissions['gamepad'] != true ||
@@ -343,10 +337,8 @@ class _StreamState extends State<StreamViewport> {
   void dispose() {
     release();
     live.removeListener(sync);
-    live.desktopCursor.removeListener(trackDesktopCursor);
     if (Platform.isAndroid)
       app.run(() => native.invokeMethod<void>('input', {'id': ''}));
-    cursor.dispose();
     transform.dispose();
     super.dispose();
   }
@@ -427,11 +419,6 @@ class _StreamState extends State<StreamViewport> {
 
   void pointer(PointerEvent e) {
     final p = transform.toScene(e.localPosition);
-    if (!area.isEmpty)
-      cursor.value = Offset(
-        ((p.dx - area.left) / area.width).clamp(0, 1),
-        ((p.dy - area.top) / area.height).clamp(0, 1),
-      );
     if (edit || tool == 'Zoom') return;
     if (input &&
         app.pen['enabled'] &&
@@ -442,11 +429,17 @@ class _StreamState extends State<StreamViewport> {
       return;
     if (input) {
       if (live.permissions['mouse'] != true) return;
-      if ((physical || live.target.containsKey('Game')) &&
-          e.kind == PointerDeviceKind.touch) {
-        if (e is PointerDownEvent && contact == null && area.contains(p))
-          contact = e.pointer;
-        if (contact != e.pointer || area.isEmpty) return;
+      final touch = e.kind == PointerDeviceKind.touch;
+      if (absolutePointer &&
+          (touch || e.kind == PointerDeviceKind.mouse && desktop)) {
+        if (area.isEmpty) return;
+        if (touch) {
+          if (e is PointerDownEvent && contact == null && area.contains(p))
+            contact = e.pointer;
+          if (contact != e.pointer) return;
+        } else if (!area.contains(p) && e is! PointerUpEvent) {
+          return;
+        }
         final up = e is PointerUpEvent;
         live.input({
           'DesktopPointer': {
@@ -454,13 +447,19 @@ class _StreamState extends State<StreamViewport> {
                 .round(),
             'y': (((p.dy - area.top) / area.height).clamp(0, 1) * 65535)
                 .round(),
-            'buttons': up ? 0 : (rightClick ? 2 : 1),
+            'buttons': up
+                ? 0
+                : touch
+                ? (rightClick ? 2 : 1)
+                : e.buttons & 7,
           },
         });
-        if (up) {
+        if (up && touch) {
           contact = null;
           if (rightClick) setState(() => rightClick = false);
         }
+        if (!touch && Platform.isAndroid && app.pen['activation'] == 'aim')
+          native.invokeMethod('gate', e.buttons & 2 != 0);
         return;
       }
       final d = e.delta;
@@ -533,6 +532,16 @@ class _StreamState extends State<StreamViewport> {
               gesture(e);
             },
             onPointerHover: pointer,
+            onPointerSignal: (e) {
+              if (e is PointerScrollEvent &&
+                  input &&
+                  absolutePointer &&
+                  live.permissions['mouse'] == true &&
+                  e.scrollDelta.dy != 0 &&
+                  area.contains(transform.toScene(e.localPosition))) {
+                live.input({'Wheel': e.scrollDelta.dy < 0 ? 120 : -120});
+              }
+            },
             onPointerMove: gesture,
             onPointerUp: gesture,
             onPointerCancel: gesture,
@@ -578,26 +587,22 @@ class _StreamState extends State<StreamViewport> {
                   child: ListenableBuilder(
                     listenable: transform,
                     builder: (_, child) => ValueListenableBuilder(
-                      valueListenable: cursor,
+                      valueListenable: live.desktopCursor,
                       builder: (_, pos, _) {
+                        if (pos == null || area.isEmpty)
+                          return const SizedBox.shrink();
                         final point = MatrixUtils.transformPoint(
                           transform.value,
                           Offset(
-                            area.left + area.width * (pos?.dx ?? .5),
-                            area.top + area.height * (pos?.dy ?? .5),
+                            area.left + area.width * pos.dx,
+                            area.top + area.height * pos.dy,
                           ),
                         );
                         return Stack(
                           children: [
                             Positioned(
-                              left: point.dx.clamp(
-                                0.0,
-                                (size.width - 23).clamp(0.0, double.infinity),
-                              ),
-                              top: point.dy.clamp(
-                                0.0,
-                                (size.height - 23).clamp(0.0, double.infinity),
-                              ),
+                              left: point.dx - 3,
+                              top: point.dy - 3,
                               child: Transform.flip(
                                 flipX: true,
                                 child: const Icon(
@@ -638,6 +643,28 @@ class _StreamState extends State<StreamViewport> {
                 fit: StackFit.expand,
                 children: [
                   LayoutBuilder(builder: canvas),
+                  if (!live.control &&
+                      live.permissions['request_control'] == true)
+                    const IgnorePointer(
+                      child: SafeArea(
+                        child: Align(
+                          alignment: Alignment.topCenter,
+                          child: Card(
+                            color: Colors.black87,
+                            child: Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 8,
+                              ),
+                              child: Text(
+                                'На ПК нажмите «Передать управление»',
+                                style: TextStyle(color: Colors.white),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                   if (input && app.controlsEnabled ||
                       edit ||
                       live.microphone && live.audioProfile['ptt'] == true)
@@ -787,7 +814,7 @@ class _StreamState extends State<StreamViewport> {
                         app.run(() => api.wakeViaHost(sessionId: live.id)),
                   ),
                 if (input &&
-                    (physical || live.target.containsKey('Game')) &&
+                    absolutePointer &&
                     live.permissions['keyboard'] == true) ...[
                   IconButton(
                     tooltip: 'Ввести текст',
@@ -821,7 +848,7 @@ class _StreamState extends State<StreamViewport> {
                     ),
                 ],
                 if (input &&
-                    (physical || live.target.containsKey('Game')) &&
+                    absolutePointer &&
                     live.permissions['mouse'] == true) ...[
                   if (Platform.isAndroid)
                     IconButton(

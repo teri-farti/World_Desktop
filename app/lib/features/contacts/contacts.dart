@@ -40,7 +40,7 @@ class _MatrixState extends State<PermissionMatrix> {
             }
           }),
         ),
-        if (s.kind == 'Physical' && a.desktop(s))
+        if ((s.kind == 'Physical' || s.virtual) && a.desktop(s))
           const Text(
             'Мышь и клавиатура управляют активным рабочим столом Windows. Фокус клавиатуры общий для всех мониторов.',
           ),

@@ -530,6 +530,25 @@ class Desktop extends Cubit<int> {
 
   Future<dynamic> platformEvent(MethodCall c) async {
     switch (c.method) {
+      case 'gamepad':
+        final data = c.arguments as Map;
+        final live = streams[data['id']];
+        if (live == null ||
+            !live.control ||
+            live.permissions['gamepad'] != true ||
+            live.slot == null ||
+            live.slot != data['slot'])
+          return;
+        await live.input({
+          'Pad': [
+            live.slot,
+            {
+              'buttons': data['buttons'],
+              'axes': data['axes'],
+              'motion': [0, 0, 0],
+            },
+          ],
+        });
       case 'releasePtt':
         for (final live in streams.values) {
           live.pressed = false;

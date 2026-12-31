@@ -257,8 +257,8 @@ pub fn listen_station(
 ) -> Result<String, String> {
     let target: Target = serde_json::from_str(&target).map_err(error)?;
     let permissions = Permissions {
-        keyboard: keyboard_mouse && !matches!(target, Target::VirtualDisplay(_)),
-        mouse: keyboard_mouse && !matches!(target, Target::VirtualDisplay(_)),
+        keyboard: keyboard_mouse && (cfg!(windows) || matches!(target, Target::Workspace(_))),
+        mouse: keyboard_mouse && (cfg!(windows) || matches!(target, Target::Workspace(_))),
         gamepad: gamepad && !matches!(target, Target::Workspace(_)),
         transfer_window: matches!(target, Target::VirtualDisplay(_)),
         request_control: keyboard_mouse || gamepad,
@@ -422,7 +422,18 @@ pub fn move_window(from: u64, to: u64) -> Result<(), String> {
 }
 pub fn place_window(display_id: u64, window: u64) -> Result<(), String> {
     #[cfg(windows)]
-    return place(display_id, window);
+    return place(display_id, window, true);
+    #[cfg(not(windows))]
+    {
+        let _ = (display_id, window);
+        Err("Windows required".into())
+    }
+}
+/// Local selection on an extended monitor. The session keeps the desktop
+/// target and can return the moved application without removing the display.
+pub fn send_to_display(display_id: u64, window: u64) -> Result<(), String> {
+    #[cfg(windows)]
+    return place(display_id, window, false);
     #[cfg(not(windows))]
     {
         let _ = (display_id, window);

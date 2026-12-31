@@ -7,7 +7,7 @@ use std::{
 use windows_capture::{
     capture::{CaptureControl, Context, GraphicsCaptureApiHandler},
     dxgi_duplication_api::{DxgiDuplicationApi, DxgiDuplicationFormat, Error as DxgiError},
-    graphics_capture_api::InternalCaptureControl,
+    graphics_capture_api::{GraphicsCaptureApi, InternalCaptureControl},
     monitor::Monitor,
     settings::*,
     window::Window,
@@ -125,7 +125,11 @@ impl Capture for Desktop {
                         let rx = Arc::new(Latest::default());
                         let settings = Settings::new(
                             monitor,
-                            CursorCaptureSettings::Default,
+                            if GraphicsCaptureApi::is_cursor_settings_supported().unwrap_or(false) {
+                                CursorCaptureSettings::WithoutCursor
+                            } else {
+                                CursorCaptureSettings::Default
+                            },
                             DrawBorderSettings::Default,
                             SecondaryWindowSettings::Exclude,
                             MinimumUpdateIntervalSettings::Default,
@@ -165,14 +169,18 @@ impl Capture for Desktop {
                 }
                 Source::Window(handle, rx, window, pid) => {
                     if !window.is_valid() || window.process_id().map_err(err)? != *pid {
-                        return Err(io::ErrorKind::PermissionDenied.into());
+                        return Err(io::Error::other(
+                            "Окно закрыто или сменило владельца. Выберите его заново.",
+                        ));
                     }
                     let frame = rx.take(timeout);
                     if handle.is_finished()
                         || !window.is_valid()
                         || window.process_id().map_err(err)? != *pid
                     {
-                        return Err(io::ErrorKind::PermissionDenied.into());
+                        return Err(io::Error::other(
+                            "Windows остановила захват. Откройте окно и подключитесь заново.",
+                        ));
                     }
                     desktop_frame(&mut self.previous, frame)?
                 }

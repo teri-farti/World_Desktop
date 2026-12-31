@@ -96,7 +96,9 @@ class Access {
   bool tablet(Source s) => s.virtual && tier == 'OwnDevice';
   bool desktop(Source s) =>
       s.desktopInput ||
-      (Platform.isWindows && s.kind == 'Physical' && tier == 'OwnDevice');
+      (Platform.isWindows &&
+          tier == 'OwnDevice' &&
+          (s.kind == 'Physical' || (s.virtual && flags['stylus'] != true)));
   bool supports(Source s, String key) => switch (key) {
     'keyboard' =>
       desktop(s) ||

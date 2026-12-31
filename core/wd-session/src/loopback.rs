@@ -159,6 +159,26 @@ async fn paired_and_pin_over_loopback() {
     assert!(!host.indicators()[0].controlling);
     assert!(host.accept_station(&server.keys, station).is_err());
     host.terminate(temporary);
+    let monitor = Scope {
+        target: Target::VirtualDisplay(2),
+        permissions: Permissions {
+            keyboard: true, mouse: true, request_control: true, ..Default::default()
+        },
+    };
+    let seat = host.accept_station(&server.keys, monitor.clone()).unwrap();
+    assert!(!host.indicators()[0].controlling);
+    let rights = &host.current(seat).unwrap().scope.permissions;
+    assert_eq!(rights.keyboard, cfg!(windows));
+    assert_eq!(rights.mouse, cfg!(windows));
+    host.control(seat, true).unwrap();
+    assert!(host.indicators()[0].controlling);
+    host.terminate(seat);
+    host.allow(a.id, server.keys.fingerprint(), Tier::CloseFriend, monitor);
+    let guest = host.accept(&server.keys, addr.ip(), Credential::Paired).unwrap();
+    let rights = &host.current(guest).unwrap().scope.permissions;
+    assert!(!rights.keyboard && !rights.mouse);
+    host.terminate(guest);
+    host.allow(a.id, server.keys.fingerprint(), Tier::CloseFriend, scope.clone());
     let id = host
         .accept(&server.keys, addr.ip(), Credential::Paired)
         .unwrap();

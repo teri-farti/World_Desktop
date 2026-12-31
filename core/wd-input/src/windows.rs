@@ -109,10 +109,12 @@ impl Drop for Digitizer {
         unsafe { DestroySyntheticPointerDevice(self.device) }
     }
 }
-/// Bound exclusively to an authenticated owner's physical display. Windows
+/// Bound exclusively to an authenticated owner's selected display. Windows
 /// still enforces UIPI. Never switch desktops or elevate to inject input.
 pub struct DesktopSink {
     monitor: usize,
+    // The logical display ID is not a Windows HMONITOR.
+    display: Option<u64>,
     buttons: u8,
 }
 
@@ -128,29 +130,61 @@ fn desktop_axis(value: u16, start: i32, span: i32, origin: i32, total: i32) -> R
     Ok(((pixel * 65536 + 32768) / i64::from(total)).min(65535) as i32)
 }
 
+fn cursor_position([left, top, width, height]: [i32; 4], x: i32, y: i32) -> Option<(f32, f32)> {
+    let axis = |v: i32, origin: i32, span: i32| {
+        let d = v.checked_sub(origin)?;
+        (0..span)
+            .contains(&d)
+            .then(|| d as f32 / (span - 1).max(1) as f32)
+    };
+    Some((axis(x, left, width)?, axis(y, top, height)?))
+}
+
 impl DesktopSink {
     /// Return a normalized pointer only inside the shared monitor.
     pub fn cursor(handle: u64) -> Option<(f32, f32)> {
-        let [left, top, width, height] = monitor_rect(handle as usize).ok()?;
-        let mut point = windows_sys::Win32::Foundation::POINT::default();
-        if unsafe { GetCursorPos(&mut point) } == 0 {
+        let bounds = monitor_rect(handle as usize).ok()?;
+        let mut info = CURSORINFO {
+            cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetCursorInfo(&mut info) } == 0 || info.flags != CURSOR_SHOWING {
             return None;
         }
-        let axis = |v: i32, origin: i32, span: i32| {
-            let d = v.checked_sub(origin)?;
-            (0..span)
-                .contains(&d)
-                .then(|| d as f32 / (span - 1).max(1) as f32)
-        };
-        Some((axis(point.x, left, width)?, axis(point.y, top, height)?))
+        cursor_position(bounds, info.ptScreenPos.x, info.ptScreenPos.y)
     }
 
     pub fn open(handle: u64) -> Result<Self, Error> {
         monitor_rect(handle as usize)?;
         Ok(Self {
             monitor: handle as usize,
+            display: None,
             buttons: 0,
         })
+    }
+
+    pub fn virtual_display(display: u64, handle: u64) -> Result<Self, Error> {
+        let mut sink = Self::open(handle)?;
+        sink.display = Some(display);
+        Ok(sink)
+    }
+
+    fn owns_foreground(&self) -> bool {
+        use windows_sys::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONULL};
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            !hwnd.is_null()
+                && IsIconic(hwnd) == 0
+                && MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) as usize == self.monitor
+        }
+    }
+
+    fn matches_target(&self, target: &Target) -> bool {
+        match (self.display, target) {
+            (Some(display), Target::VirtualDisplay(id)) => display == *id,
+            (None, Target::Physical(id)) => self.monitor == *id as usize,
+            _ => false,
+        }
     }
 
     fn mouse(&mut self, pos: Option<(u16, u16)>, buttons: u8, wheel: i16) -> Result<(), Error> {
@@ -240,12 +274,26 @@ fn desktop_send(
 
 impl SeatSink for DesktopSink {
     fn focused(&self, target: &Target) -> bool {
-        matches!(target, Target::Physical(id) if *id as usize == self.monitor)
-            && monitor_rect(self.monitor).is_ok()
-            && desktop_available()
+        self.matches_target(target) && monitor_rect(self.monitor).is_ok() && desktop_available()
     }
     fn emit(&mut self, event: Input) -> Result<(), Error> {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+        // A click can activate a window on the new monitor. Until then,
+        // do not type into the local user's active app on another screen.
+        // Releases must still get through so a focus change cannot stick keys.
+        if self.display.is_some() {
+            match &event {
+                Input::Key { down: true, .. } | Input::DesktopText(_)
+                    if !self.owns_foreground() =>
+                {
+                    return Err(Error::Denied)
+                }
+                Input::Wheel(_) if Self::cursor(self.monitor as u64).is_none() => {
+                    return Err(Error::Denied)
+                }
+                _ => {}
+            }
+        }
         let key = |scan, flags| INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
@@ -313,6 +361,29 @@ impl SeatSink for DesktopSink {
             }
             _ => Err(Error::Unsupported),
         }
+    }
+}
+
+#[test]
+fn virtual_input_is_bound_to_the_logical_display_only() {
+    let sink = DesktopSink {
+        monitor: 45,
+        display: Some(12),
+        buttons: 0,
+    };
+    assert!(sink.matches_target(&Target::VirtualDisplay(12)));
+    assert!(!sink.matches_target(&Target::VirtualDisplay(45)));
+    assert!(!sink.matches_target(&Target::Physical(45)));
+    let rect = [-1920, -200, 1920, 1080];
+    assert_eq!(cursor_position(rect, -1920, -200), Some((0., 0.)));
+    assert_eq!(cursor_position(rect, -1, 879), Some((1., 1.)));
+    assert_eq!(cursor_position(rect, 0, 0), None);
+    assert_eq!(cursor_position(rect, -5, 880), None);
+    for (x, y) in [(-1920, -200), (-1578, 705), (-1, 879)] {
+        let (u, v) = cursor_position(rect, x, y).unwrap();
+        let dx = desktop_axis((u * 65535.).round() as u16, -1920, 1920, -1920, 3840).unwrap();
+        let dy = desktop_axis((v * 65535.).round() as u16, -200, 1080, -200, 1280).unwrap();
+        assert_eq!((dx * 3840 / 65536 - 1920, dy * 1280 / 65536 - 200), (x, y));
     }
 }
 

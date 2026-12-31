@@ -241,6 +241,16 @@ Future<void> placeWindow({required BigInt displayId, required BigInt window}) =>
       window: window,
     );
 
+/// Local selection on an extended monitor. The session keeps the desktop
+/// target and can return the moved application without removing the display.
+Future<void> sendToDisplay({
+  required BigInt displayId,
+  required BigInt window,
+}) => RustLib.instance.api.crateApiSendToDisplay(
+  displayId: displayId,
+  window: window,
+);
+
 Future<void> restoreWindow() => RustLib.instance.api.crateApiRestoreWindow();
 
 /// Both endpoints supply the route pair, and the receiving LAN agent must

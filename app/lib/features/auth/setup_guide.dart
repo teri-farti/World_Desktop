@@ -289,6 +289,12 @@ class _SetupGuideState extends State<SetupGuide> {
       name = 'Домашний ПК';
       input.text = widget.scanned!;
       stage = _Stage.paste;
+      if (Uri.tryParse(input.text)?.queryParameters.containsKey('station') ==
+          true) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) unawaited(run(join));
+        });
+      }
     }
   }
 
@@ -691,6 +697,16 @@ class _SetupGuideState extends State<SetupGuide> {
           ),
         ];
       case _Stage.paste:
+        if (widget.scanned != null &&
+            Uri.tryParse(input.text)?.queryParameters.containsKey('station') ==
+                true) {
+          return [
+            title('Подключение рабочего места'),
+            const Text('Сверьте отпечаток ключа с экраном ПК.'),
+            gap,
+            action('Сверить и отправить запрос', Icons.link, join),
+          ];
+        }
         return [
           title(input.text.isEmpty ? 'Код с компьютера' : 'Проверьте код ПК'),
           const Text(
@@ -733,7 +749,7 @@ class _SetupGuideState extends State<SetupGuide> {
           Text(
             code!.station == null
                 ? 'На ПК выберите экран, включите управление и сверьте отпечаток этого устройства.'
-                : 'Сверьте отпечаток телефона на ПК. После входа владелец может выдать управление в карточке места.',
+                : 'Сверьте отпечаток телефона на ПК. После входа нажмите «Передать управление» в карточке места на ПК.',
           ),
           gap,
           fingerprint(),

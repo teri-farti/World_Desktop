@@ -4,7 +4,9 @@ import android.app.PictureInPictureParams;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.RectF;
+import android.hardware.input.InputManager;
 import android.os.BatteryManager;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.WindowManager;
@@ -22,6 +24,7 @@ public final class MainActivity extends FlutterActivity {
   private final Map<String, Output> outputs = new HashMap<>();
   private MethodChannel channel;
   private TabletInput input;
+  private GamepadInput gamepad;
   private String focused;
   private boolean writing, tracking;
   private MethodChannel.Result permission;
@@ -42,6 +45,7 @@ public final class MainActivity extends FlutterActivity {
 
   @Override public void onWindowFocusChanged(boolean focused) {
     super.onWindowFocusChanged(focused);
+    if (!focused && gamepad != null) gamepad.release();
     if (focused && fullscreen) updateBars();
   }
 
@@ -120,6 +124,7 @@ public final class MainActivity extends FlutterActivity {
   }
 
   private void detach(String id) {
+    if (id.equals(focused) && gamepad != null) gamepad.bind(null, null);
     if (id.equals(focused))
       stopInput();
     Output out = outputs.remove(id);
@@ -137,6 +142,7 @@ public final class MainActivity extends FlutterActivity {
     super.configureFlutterEngine(engine);
     channel =
         new MethodChannel(engine.getDartExecutor().getBinaryMessenger(), "world.desktop/native");
+    gamepad = new GamepadInput(channel, getSystemService(InputManager.class));
     channel.setMethodCallHandler((call, result) -> {
       try {
         switch (call.method) {
@@ -209,14 +215,18 @@ public final class MainActivity extends FlutterActivity {
           case "input": {
             stopInput();
             String id = call.argument("id");
-            if (!outputs.containsKey(id))
+            if (!outputs.containsKey(id)) {
+              gamepad.bind(null, null);
               break;
+            }
             focused = id;
             input = new TabletInput(this, id);
             writing = Boolean.TRUE.equals(call.argument("enabled"));
             try {
               input.configure(call.arguments());
+              gamepad.bind(id, call.argument("slot"));
             } catch (RuntimeException e) {
+              gamepad.bind(null, null);
               stopInput();
               throw e;
             }
@@ -304,7 +314,12 @@ public final class MainActivity extends FlutterActivity {
     return route(e) || super.dispatchTouchEvent(e);
   }
   @Override
+  public boolean dispatchKeyEvent(KeyEvent event) {
+    return (gamepad != null && gamepad.key(event)) || super.dispatchKeyEvent(event);
+  }
+  @Override
   public boolean dispatchGenericMotionEvent(MotionEvent e) {
+    if (gamepad != null && gamepad.move(e)) return true;
     return route(e) || super.dispatchGenericMotionEvent(e);
   }
   @Override
@@ -316,6 +331,7 @@ public final class MainActivity extends FlutterActivity {
   }
   @Override
   protected void onPause() {
+    if (gamepad != null) gamepad.release();
     if (channel != null) channel.invokeMethod("releasePtt", null);
     tracking = false;
     if (input != null)
@@ -335,6 +351,8 @@ public final class MainActivity extends FlutterActivity {
   }
   @Override
   public void cleanUpFlutterEngine(FlutterEngine engine) {
+    if (gamepad != null) gamepad.close();
+    gamepad = null;
     stopInput();
     for (String id : outputs.keySet().toArray(new String[0])) detach(id);
     if (permission != null) { permission.success(false); permission = null; }

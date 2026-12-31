@@ -177,21 +177,29 @@ class Live extends ChangeNotifier {
     }
   }
 
-  Future<void> frame(Json event) async {
-    if (closed) return;
-    sample(event);
-    if (event['presented'] != null) return;
-    for (final mark in event['marks'] ?? []) {
+  // A video frame contains a snapshot. Missing cursor data means Windows
+  // hid it or it left this monitor. Presentation callbacks are not frames.
+  void updateMarks(List marks) {
+    ui.Offset? position;
+    for (final mark in marks) {
       if (mark is! Json) continue;
       final m = mark['Mark'];
       if (m is Json && m['ttl_ms'] == 0) {
         final x = m['x'], y = m['y'];
         if (x is num && y is num && x >= 0 && x <= 1 && y >= 0 && y <= 1)
-          desktopCursor.value = ui.Offset(x.toDouble(), y.toDouble());
+          position = ui.Offset(x.toDouble(), y.toDouble());
       } else {
         trail.add(mark);
       }
     }
+    desktopCursor.value = position;
+  }
+
+  Future<void> frame(Json event) async {
+    if (closed) return;
+    sample(event);
+    if (event['presented'] != null) return;
+    updateMarks(event['marks'] ?? const []);
     final next = event['profile'];
     final n = BigInt.from(event['telemetry']['frame']);
     bool redraw =

@@ -770,6 +770,15 @@ impl<B: GamepadBackend, J: LocalJournal> SessionManager for Host<B, J> {
             return Err(Unauthorized);
         }
         let p = &mut s.scope.permissions;
+        if matches!(s.scope.target, Target::VirtualDisplay(_)) {
+            // A tablet shortcut is distinct from full OS keyboard/mouse access.
+            if s.tier != Tier::OwnDevice || !cfg!(windows) {
+                p.keyboard = false;
+                p.mouse = false;
+            } else if p.stylus {
+                p.mouse = false;
+            }
+        }
         if matches!(s.scope.target, Target::Physical(_))
             && (s.tier != Tier::OwnDevice || !cfg!(windows))
         {
@@ -947,9 +956,13 @@ fn rejects_aliases_and_path_components() {
 
 fn shared_controls(first: &Scope, second: &Scope) -> bool {
     let exclusive = |p: &Permissions| p.keyboard || p.mouse || p.stylus;
+    let desktop = |s: &Scope| {
+        matches!(s.target, Target::Physical(_))
+            || (matches!(s.target, Target::VirtualDisplay(_)) && !s.permissions.stylus)
+    };
     let same = match (&first.target, &second.target) {
-        // All physical monitors share a single OS cursor and keyboard focus.
-        (Target::Physical(_), Target::Physical(_)) => true,
+        // Physical and extended Windows displays use the same OS cursor.
+        _ if desktop(first) && desktop(second) => true,
         (Target::Window(a), Target::Game(b)) | (Target::Game(a), Target::Window(b)) => a == b,
         (a, b) => a == b,
     };
@@ -975,6 +988,13 @@ fn same_window_or_game_needs_single_keyboard_owner() {
     a.target = Target::Physical(1);
     b.target = Target::Physical(2);
     assert!(shared_controls(&a, &b));
+    b.target = Target::VirtualDisplay(99);
+    assert!(shared_controls(&a, &b));
+    a.target = Target::VirtualDisplay(98);
+    assert!(shared_controls(&a, &b));
+    a.permissions.stylus = true;
+    assert!(!shared_controls(&a, &b));
+    a.permissions.stylus = false;
     a.target = Target::Window(7);
     b.target = Target::Game(8);
     assert!(!shared_controls(&a, &b));

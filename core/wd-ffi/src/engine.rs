@@ -21,7 +21,11 @@ pub mod sound;
 mod video;
 pub type ResultOf<T> = Result<T, String>;
 pub fn error(e: impl std::fmt::Debug) -> String {
-    format!("{e:?}")
+    let message = format!("{e:?}");
+    if message == "Kind(PermissionDenied)" {
+        return "Нет доступа к выбранной цели. Проверьте, что экран или окно ещё открыто и разрешено для этого места.".into();
+    }
+    message
 }
 pub fn bytes<const N: usize>(s: &str) -> ResultOf<[u8; N]> {
     let mut b = [0; N];
@@ -594,20 +598,29 @@ async fn serve(
     let target = scope.target;
     #[cfg(windows)]
     let cursor_monitor = match target {
-        Target::Physical(monitor) if scope.permissions.mouse => Some(monitor),
+        Target::Physical(monitor) => Some(monitor),
+        Target::VirtualDisplay(display) => Some(display_source(display)?),
         _ => None,
     };
     #[cfg(windows)]
-    if let Target::Physical(monitor) = target {
-        if scope.permissions.keyboard || scope.permissions.mouse {
+    if let Some(monitor) = cursor_monitor {
+        let tablet = matches!(target, Target::VirtualDisplay(_)) && scope.permissions.stylus;
+        if !tablet && (scope.permissions.keyboard || scope.permissions.mouse) {
             host(|h| {
                 if h.current(id).map_err(error)?.tier != Tier::OwnDevice {
                     return Err("Own device required".into());
                 }
+                let sink = match target {
+                    Target::VirtualDisplay(display) => {
+                        wd_input::DesktopSink::virtual_display(display, monitor)
+                    }
+                    _ => wd_input::DesktopSink::open(monitor),
+                }
+                .map_err(error)?;
                 h.bind(
                     id,
                     Box::new(wd_input::Routed {
-                        sink: wd_input::DesktopSink::open(monitor).map_err(error)?,
+                        sink,
                         guard: Default::default(),
                     }),
                 )
@@ -1136,8 +1149,12 @@ mod seats {
             .into_owned();
         {
             let mut ws = WS.lock().map_err(error)?;
-            let app = ws.approve(path.into()).map_err(error)?;
-            ws.launch(id, app).map_err(error)?;
+            let app = ws
+                .approve(path.trim().trim_matches('"').into())
+                .map_err(|e| {
+                    format!("Укажите полный путь к существующему файлу приложения. {e}")
+                })?;
+            ws.launch(id, app).map_err(|e| format!("Песочница не смогла запустить приложение. Для обычной игры выберите «Игра на новом мониторе». {e}"))?;
         }
         if let Some(h) = HOST.lock().map_err(error)?.as_mut() {
             for link in h.indicators() {
@@ -1158,7 +1175,7 @@ mod seats {
     }
     static MOVES: Mutex<Vec<Placement>> = Mutex::new(Vec::new());
     #[cfg(windows)]
-    pub fn place(display: u64, hwnd: u64) -> ResultOf<()> {
+    pub fn place(display: u64, hwnd: u64, station: bool) -> ResultOf<()> {
         let mut moves = MOVES.lock().map_err(error)?;
         if moves
             .iter()
@@ -1169,12 +1186,15 @@ mod seats {
         let mut window = wd_workspace::WindowTransfer::default();
         window
             .place(hwnd, display_source(display)?)
-            .map_err(error)?;
+            .map_err(|e| e.to_string())?;
         moves.push(Placement {
             display,
             window,
-            station: true,
+            station,
         });
+        if !station {
+            sound::moved();
+        }
         Ok(())
     }
     #[cfg(windows)]
@@ -1215,7 +1235,7 @@ mod seats {
             }
             let display = WS.lock().map_err(error)?.source(to).map_err(error)?;
             let mut window = wd_workspace::WindowTransfer::default();
-            let hwnd = window.send(from, display).map_err(error)?;
+            let hwnd = window.send(from, display).map_err(|e| e.to_string())?;
             moves.push(Placement {
                 display: to,
                 window,

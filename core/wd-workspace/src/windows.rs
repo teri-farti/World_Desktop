@@ -48,7 +48,7 @@ fn monitors() -> io::Result<Vec<usize>> {
 }
 #[derive(Default)]
 pub struct WindowTransfer {
-    saved: Option<(usize, u32, RECT, u64)>,
+    saved: Option<(usize, u32, WINDOWPLACEMENT, u64)>,
 }
 impl WindowTransfer {
     pub fn assigned(&self, window: u64) -> bool {
@@ -60,40 +60,73 @@ impl WindowTransfer {
     /// Only explicitly selected, visible application windows may be placed.
     /// Do not activate the game or redirect the desktop keyboard.
     pub fn place(&mut self, window: u64, to: u64) -> io::Result<()> {
+        self.move_to(window, to, true)
+    }
+
+    fn move_to(&mut self, window: u64, to: u64, fit: bool) -> io::Result<()> {
         let h = window as HWND;
         let pid = wd_audio::window_pid(window)?;
-        let mut r = RECT::default();
+        let mut original = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
         unsafe {
-            if self.saved.is_some()
-                || pid == std::process::id()
+            if self.saved.is_some() {
+                return Err(io::Error::other("Сначала верните предыдущее окно."));
+            }
+            if pid == std::process::id()
+                || h == GetShellWindow()
+                || h == GetDesktopWindow()
                 || IsWindowVisible(h) == 0
                 || GetAncestor(h, GA_ROOT) != h
-                || IsIconic(h) != 0
-                || IsZoomed(h) != 0
-                || MonitorFromWindow(h, MONITOR_DEFAULTTONULL) as u64 == to
             {
-                return Err(denied());
+                return Err(io::Error::other(
+                    "Выберите отдельное окно приложения или игры.",
+                ));
             }
-            check(GetWindowRect(h, &mut r))?;
+            if MonitorFromWindow(h, MONITOR_DEFAULTTONULL) as u64 == to {
+                return Err(io::Error::other("Окно уже находится на этом мониторе."));
+            }
+            check(GetWindowPlacement(h, &mut original))?;
             check(GetMonitorInfoW(to as _, &mut info))?;
+            let maximized = IsZoomed(h) != 0;
+            if maximized || IsIconic(h) != 0 {
+                let mut normal = original;
+                normal.flags = 0;
+                normal.showCmd = SW_SHOWNOACTIVATE as u32;
+                check(SetWindowPlacement(h, &normal))?;
+            }
+            self.saved = Some((h as usize, pid, original, to));
             let work = info.rcWork;
-            check(SetWindowPos(
+            let r = original.rcNormalPosition;
+            let width = work.right - work.left;
+            let height = work.bottom - work.top;
+            let fill = fit || maximized;
+            let result = check(SetWindowPos(
                 h,
                 null_mut(),
                 work.left,
                 work.top,
-                work.right - work.left,
-                work.bottom - work.top,
+                if fill {
+                    width
+                } else {
+                    (r.right - r.left).min(width)
+                },
+                if fill {
+                    height
+                } else {
+                    (r.bottom - r.top).min(height)
+                },
                 SWP_NOZORDER | SWP_NOACTIVATE,
-            ))?;
-            self.saved = Some((h as usize, pid, r, to));
-            if self.pid().is_err() {
+            ))
+            .and_then(|_| self.pid());
+            if let Err(e) = result {
                 let _ = self.restore();
-                return Err(denied());
+                return Err(io::Error::other(format!("Не удалось перенести окно. Проверьте оконный режим и уровень прав приложения. {e}")));
             }
         }
         Ok(())
@@ -115,61 +148,29 @@ impl WindowTransfer {
                 self.saved = None;
             }
         }
-        if self.saved.is_some() || from == to {
-            return Err(denied());
-        }
         unsafe {
             let h = GetForegroundWindow();
-            let mut pid = 0;
-            let mut r = RECT::default();
             if h.is_null()
-                || GetWindowThreadProcessId(h, &mut pid) == 0
+                || from == 0
                 || MonitorFromWindow(h, MONITOR_DEFAULTTONULL) as u64 != from
-                || IsIconic(h) != 0
-                || IsZoomed(h) != 0
             {
-                return Err(denied());
+                return Err(io::Error::other(
+                    "Активное окно сменилось. Выберите его в карточке монитора.",
+                ));
             }
-            check(GetWindowRect(h, &mut r))?;
-            let mut info = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            check(GetMonitorInfoW(to as _, &mut info))?;
-            let work = info.rcWork;
-            if GetForegroundWindow() != h {
-                return Err(denied());
-            }
-            check(SetWindowPos(
-                h,
-                null_mut(),
-                work.left,
-                work.top,
-                (r.right - r.left).min(work.right - work.left),
-                (r.bottom - r.top).min(work.bottom - work.top),
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            ))?;
-            self.saved = Some((h as usize, pid, r, to));
+            self.move_to(h as u64, to, false)?;
             Ok(h as u64)
         }
     }
     pub fn restore(&mut self) -> io::Result<u64> {
-        let (h, pid, r, _) = self.saved.ok_or_else(denied)?;
+        let (h, pid, original, _) = self.saved.ok_or_else(denied)?;
         let mut current = 0;
         unsafe {
             if GetWindowThreadProcessId(h as _, &mut current) == 0 || current != pid {
                 self.saved = None;
-                return Err(denied());
+                return Err(io::Error::other("Перенесённое окно уже закрыто."));
             }
-            check(SetWindowPos(
-                h as _,
-                null_mut(),
-                r.left,
-                r.top,
-                r.right - r.left,
-                r.bottom - r.top,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            ))?
+            check(SetWindowPlacement(h as _, &original))?
         }
         self.saved = None;
         Ok(h as u64)
@@ -871,7 +872,7 @@ fn private_desktop_renders_only_its_test_window() {
 #[test]
 fn closed_transfer_does_not_block_the_next_move() {
     let mut transfer = WindowTransfer {
-        saved: Some((0, 0, RECT::default(), 0)),
+        saved: Some((0, 0, WINDOWPLACEMENT::default(), 0)),
     };
     assert!(transfer.restore().is_err());
     assert!(transfer.saved.is_none());
@@ -952,9 +953,35 @@ fn two_virtual_monitors() -> io::Result<()> {
     };
     let before = monitors()?.len();
     let mut first = Native::create(DisplayBackend::IddCx, profile.clone(), "test-2".into())?;
+    let initial = first.source()?;
     let mut second = Native::create(DisplayBackend::IddCx, profile, "test-3".into())?;
     assert_ne!(first.source()?, second.source()?);
     assert_eq!(monitors()?.len(), before + 2);
+    eprintln!(
+        "First monitor handle changed: {}",
+        initial != first.source()?
+    );
+    let monitor = first.source()?;
+    let other = second.source()?;
+    let mut sink = wd_input::DesktopSink::virtual_display(2, monitor).map_err(|_| denied())?;
+    assert!(sink.focused(&Target::VirtualDisplay(2)));
+    assert!(!sink.focused(&Target::VirtualDisplay(3)));
+    assert!(!sink.focused(&Target::Physical(monitor)));
+    let mut original = POINT::default();
+    check(unsafe { GetCursorPos(&mut original) })?;
+    sink.emit(wd_input::Input::DesktopPointer {
+        x: 16384,
+        y: 32768,
+        buttons: 0,
+    })
+    .map_err(|_| denied())?;
+    let position = wd_input::DesktopSink::cursor(monitor);
+    let outside = wd_input::DesktopSink::cursor(other);
+    check(unsafe { SetCursorPos(original.x, original.y) })?;
+    let (x, y) = position.ok_or_else(|| io::Error::other("No cursor on screen 2"))?;
+    eprintln!("Cursor on screen 2: {x:.5}, {y:.5}");
+    assert!((x - 0.25).abs() < 0.002 && (y - 0.5).abs() < 0.002);
+    assert_eq!(outside, None);
     first.stop()?;
     for _ in 0..50 {
         if monitors()?.len() == before + 1 {

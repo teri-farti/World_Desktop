@@ -29,8 +29,7 @@ class _StationDialogState extends State<StationDialog> {
   String? selected, error;
   StationCode? pending;
   ({String id, String key})? peer;
-  bool get supportsInput =>
-      source.desktopInput || (Platform.isWindows && source.kind == 'Physical');
+  bool get supportsInput => Access('OwnDevice').desktop(source);
 
   @override
   void initState() {
@@ -227,8 +226,10 @@ class _StationDialogState extends State<StationDialog> {
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('Клавиатура и мышь'),
-                    subtitle: const Text(
-                      'С экрана или подключённые к телефону',
+                    subtitle: Text(
+                      source.virtual
+                          ? 'Касания и внешняя мышь перемещают общий курсор Windows. Для ввода текста сначала коснитесь окна на этом мониторе.'
+                          : 'С экрана или подключённые к телефону',
                     ),
                     value: keyboard,
                     onChanged: (v) => setState(() => keyboard = v),
@@ -287,7 +288,7 @@ class _StationDialogState extends State<StationDialog> {
                 Text('Телефон  •  ${shortId(peer!.id)}'),
                 gap,
                 const Text(
-                  'Подтвердите свой телефон и сверьте отпечаток нового ключа. Приём откроется на 2 минуты для одного подключения. Управление выдаётся отдельно.',
+                  'Сверьте отпечаток телефона. После подключения нажмите «Передать управление» в карточке места на ПК. Приём открыт 2 минуты.',
                 ),
               ],
               if (error != null)

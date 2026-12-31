@@ -37,14 +37,19 @@ class _TriggerSession extends Live {
 }
 
 class _InputSession extends Live {
-  _InputSession()
+  _InputSession([String kind = 'Physical'])
     : super(
         'id',
         'peer',
-        {'Physical': 1},
+        {kind: 1},
         {'width': 1280, 'height': 720},
         failWithError,
-        permissions: {'mouse': true, 'keyboard': true},
+        permissions: {
+          'mouse': true,
+          'keyboard': true,
+          'gamepad': true,
+          'request_control': true,
+        },
       );
   final events = <Json>[];
   @override
@@ -166,8 +171,99 @@ void main() {
     }
     expect(keyboardCodes.length, greaterThanOrEqualTo(104));
   });
+  test('virtual desktop input is reserved for Windows own devices', () {
+    const source = Source('VirtualDisplay', 1, 'Second');
+    expect(Access('OwnDevice').desktop(source), Platform.isWindows);
+    for (final tier in ['Friend', 'CloseFriend', 'GuestById']) {
+      expect(Access(tier).desktop(source), isFalse);
+    }
+    expect(Access('OwnDevice', {'stylus': true}).desktop(source), isFalse);
+  });
   testWidgets(
-    'immersive controls collapse, pointer stays visible and pinch sends no click',
+    'virtual monitor maps taps and follows only Windows cursor snapshots',
+    (t) async {
+      final app = Desktop()
+        ..theater = true
+        ..controlsEnabled = false;
+      final live = _InputSession('VirtualDisplay')..texture = 2;
+      await t.pumpWidget(
+        MaterialApp(home: Scaffold(body: StreamViewport(app, live))),
+      );
+      expect(find.textContaining('Передать управление'), findsOneWidget);
+      await t.tapAt(const Offset(600, 300));
+      expect(live.events, isEmpty);
+      live.control = true;
+      live.notifyListeners();
+      await t.pump();
+      expect(find.byIcon(Icons.near_me), findsNothing);
+      live.updateMarks([
+        {
+          'Mark': {'x': 0.25, 'y': 0.5, 'ttl_ms': 0},
+        },
+      ]);
+      await t.pump();
+      final cursor = find.byIcon(Icons.near_me);
+      final here = t.getTopLeft(cursor);
+      await t.tapAt(const Offset(600, 300));
+      await t.pump();
+      expect(live.events.map((e) => e['DesktopPointer']['buttons']), [1, 0]);
+      expect(live.events.last['DesktopPointer']['x'], 49151);
+      expect(live.events.last['DesktopPointer']['y'], 32768);
+      expect(t.getTopLeft(cursor), here);
+      live.updateMarks([
+        {
+          'Mark': {'x': 0.75, 'y': 0.5, 'ttl_ms': 0},
+        },
+      ]);
+      await t.pump();
+      expect(t.getTopLeft(cursor).dx - here.dx, 400);
+      live.updateMarks([]);
+      await t.pump();
+      expect(cursor, findsNothing);
+      live.control = false;
+      live.notifyListeners();
+      await t.pump();
+      await t.tapAt(const Offset(500, 300));
+      expect(live.events.length, 2);
+      live.control = true;
+      live.notifyListeners();
+      await t.pump();
+      await t.tapAt(const Offset(500, 300));
+      expect(live.events.length, 4);
+      await t.pumpWidget(const SizedBox());
+      live.dispose();
+      await app.close();
+    },
+  );
+  test('hardware gamepad follows assigned slot and control grant', () async {
+    final app = Desktop();
+    final live = _InputSession()..slot = 'P2';
+    app.streams[live.id] = live;
+    Future<void> pad(String slot) async {
+      await app.platformEvent(
+        MethodCall('gamepad', {
+          'id': live.id,
+          'slot': slot,
+          'axes': [12, -43, 0, 0, 0, 32767],
+          'buttons': 4096,
+        }),
+      );
+    }
+
+    await pad('P2');
+    live.control = true;
+    await pad('P1');
+    await pad('P2');
+    final report = live.events.single['Pad'];
+    expect(report[0], 'P2');
+    expect(report[1]['buttons'], 4096);
+    expect(report[1]['axes'].last, 32767);
+    app.streams.clear();
+    live.dispose();
+    await app.close();
+  });
+  testWidgets(
+    'immersive controls collapse, host pointer stays visible and pinch sends no click',
     (t) async {
       final a = Desktop()..theater = true;
       final live = _InputSession()
@@ -178,6 +274,13 @@ void main() {
       );
       await t.pumpAndSettle();
       expect(find.byType(TelemetryHud), findsNothing);
+      expect(find.byIcon(Icons.near_me), findsNothing);
+      live.updateMarks([
+        {
+          'Mark': {'x': 0.5, 'y': 0.5, 'ttl_ms': 0},
+        },
+      ]);
+      await t.pump();
       expect(find.byIcon(Icons.near_me), findsOneWidget);
       expect(find.byTooltip('HUD'), findsNothing);
       final first = await t.startGesture(const Offset(320, 300));
