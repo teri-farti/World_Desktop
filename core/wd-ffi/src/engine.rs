@@ -603,6 +603,11 @@ async fn serve(
     scope.permissions.wake &= wake_target.is_some();
     let target = scope.target;
     #[cfg(windows)]
+    let cursor_monitor = match target {
+        Target::Physical(monitor) if scope.permissions.mouse => Some(monitor),
+        _ => None,
+    };
+    #[cfg(windows)]
     if let Target::Physical(monitor) = target {
         if scope.permissions.keyboard || scope.permissions.mouse {
             host(|h| {
@@ -894,8 +899,14 @@ async fn serve(
                 }
                 let p = pipeline.as_mut().ok_or("Capture unavailable")?;
                 host(|h| h.current(id).map(|_| ()).map_err(error))?;
-                next_frame =
-                    Instant::now() + Duration::from_secs_f64(1.0 / p.abr.profile().fps as f64);
+                let period = Duration::from_secs_f64(1.0 / p.abr.profile().fps as f64);
+                // Compensate for timer rounding without accumulating catch-up work.
+                let now = Instant::now();
+                next_frame = if now.duration_since(next_frame) < period / 2 {
+                    next_frame + period
+                } else {
+                    now + period
+                };
                 let profile = p.abr.profile();
                 let net = network();
                 let (frame, stats, pts) = p.timed_unit(net.unwrap_or_default()).map_err(error)?;
@@ -907,6 +918,17 @@ async fn serve(
                         .map(|l| (l.controlling, l.session.slot))
                         .ok_or_else(|| "Disconnected".into())
                 })?;
+                let marks = take_marks(id)?;
+                #[cfg(windows)]
+                let marks = {
+                    let mut marks = marks;
+                    if let Some((x, y)) = cursor_monitor.and_then(wd_input::DesktopSink::cursor) {
+                        // Zero TTL is reserved for host pointer position. Host::observe
+                        // rejects zero TTL from participants. Keep the v1.4 wire format.
+                        marks.push(Spectator::Mark { x, y, ttl_ms: 0 });
+                    }
+                    marks
+                };
                 peer.send(&Message::View {
                     pts_us: pts.saturating_duration_since(origin).as_micros() as u64,
                     stats,
@@ -916,7 +938,7 @@ async fn serve(
                     loss_per_mille: net.map(|v| v.2),
                     controlling,
                     slot,
-                    marks: take_marks(id)?,
+                    marks,
                 })
                 .await
                 .map_err(error)?;

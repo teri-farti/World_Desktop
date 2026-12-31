@@ -309,7 +309,10 @@ impl Guard {
             }
             Input::Key { scan, down } if p.keyboard => {
                 let k = *scan;
-                if !matches!(k,1..=0x58|0x11c|0x11d|0x135|0x137|0x138|0x147..=0x153|0x15b..=0x15d) {
+                let owner_key = tier == Tier::OwnDevice && matches!(k, 0x64..=0x6e | 0x76 | 0x145);
+                if !owner_key
+                    && !matches!(k,1..=0x58|0x11c|0x11d|0x135|0x137|0x138|0x147..=0x153|0x15b..=0x15d)
+                {
                     return Err(Error::Denied);
                 }
                 if !down {
@@ -490,6 +493,26 @@ mod tests {
         assert_eq!(c.slot(a), Some(y));
         assert_eq!(c.backend.0, [x, y, y, x, y]);
     }
+    #[test]
+    fn additional_function_keys_require_a_keyboard_owner() {
+        let mut guard = Guard::default();
+        let p = Permissions {
+            keyboard: true,
+            ..Default::default()
+        };
+        for scan in [100, 110, 118, 0x145] {
+            let key = Input::Key { scan, down: true };
+            assert!(guard.check(Tier::GuestById, &p, &key).is_err());
+            assert!(guard
+                .check(Tier::OwnDevice, &Permissions::default(), &key)
+                .is_err());
+            guard.check(Tier::OwnDevice, &p, &key).unwrap();
+            guard
+                .check(Tier::OwnDevice, &p, &Input::Key { scan, down: false })
+                .unwrap();
+        }
+    }
+
     #[test]
     fn desktop_events_require_the_owner_and_matching_rights() {
         let p = Permissions {

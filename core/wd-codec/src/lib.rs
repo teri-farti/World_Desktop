@@ -107,13 +107,21 @@ impl Encoder {
         } else {
             "yuv420p"
         };
+        // Prefer a lower-cost scaler for downsampled high-rate streams.
+        // Keep the original filter for 1:1, upscaling and high chroma modes.
+        let flags =
+            if p.fps >= 60 && input.0 > p.width && input.1 > p.height && chroma == Chroma::Yuv420 {
+                ":flags=bilinear"
+            } else {
+                ""
+            };
         let filter = if b == Backend::VaApi {
             if chroma == Chroma::Yuv444 {
                 return Err(io::ErrorKind::Unsupported.into());
             }
-            format!("scale={}:{},format=nv12,hwupload", p.width, p.height)
+            format!("scale={}:{}{flags},format=nv12,hwupload", p.width, p.height)
         } else {
-            format!("scale={}:{},format={pix}", p.width, p.height)
+            format!("scale={}:{}{flags},format={pix}", p.width, p.height)
         };
         cmd.args([
             "-f",

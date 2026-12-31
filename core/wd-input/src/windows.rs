@@ -129,6 +129,22 @@ fn desktop_axis(value: u16, start: i32, span: i32, origin: i32, total: i32) -> R
 }
 
 impl DesktopSink {
+    /// Return a normalized pointer only inside the shared monitor.
+    pub fn cursor(handle: u64) -> Option<(f32, f32)> {
+        let [left, top, width, height] = monitor_rect(handle as usize).ok()?;
+        let mut point = windows_sys::Win32::Foundation::POINT::default();
+        if unsafe { GetCursorPos(&mut point) } == 0 {
+            return None;
+        }
+        let axis = |v: i32, origin: i32, span: i32| {
+            let d = v.checked_sub(origin)?;
+            (0..span)
+                .contains(&d)
+                .then(|| d as f32 / (span - 1).max(1) as f32)
+        };
+        Some((axis(point.x, left, width)?, axis(point.y, top, height)?))
+    }
+
     pub fn open(handle: u64) -> Result<Self, Error> {
         monitor_rect(handle as usize)?;
         Ok(Self {
@@ -178,6 +194,25 @@ impl DesktopSink {
                 Anonymous: INPUT_0 { mi: m },
             }])?;
         }
+        // X buttons and wheel events use the same mouseData field.
+        for (mask, data) in [(8, 1), (16, 2)] {
+            if (self.buttons ^ buttons) & mask != 0 {
+                desktop_send(&[INPUT {
+                    r#type: INPUT_MOUSE,
+                    Anonymous: INPUT_0 {
+                        mi: MOUSEINPUT {
+                            mouseData: data,
+                            dwFlags: if buttons & mask != 0 {
+                                MOUSEEVENTF_XDOWN
+                            } else {
+                                MOUSEEVENTF_XUP
+                            },
+                            ..Default::default()
+                        },
+                    },
+                }])?;
+            }
+        }
         self.buttons = buttons;
         Ok(())
     }
@@ -222,6 +257,16 @@ impl SeatSink for DesktopSink {
             },
         };
         match event {
+            Input::Key { scan: 0x145, down } => desktop_send(&[INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VK_PAUSE,
+                        dwFlags: if down { 0 } else { KEYEVENTF_KEYUP },
+                        ..Default::default()
+                    },
+                },
+            }]),
             Input::Key { scan, down } => {
                 let mut flags = KEYEVENTF_SCANCODE;
                 if scan > 255 {

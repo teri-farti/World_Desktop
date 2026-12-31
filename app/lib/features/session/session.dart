@@ -48,10 +48,10 @@ class Trail extends ChangeNotifier {
   }
 }
 
-// Keep at most two frames ahead of Android's hardware decoder. Desktop
-// fallback rendering owns one pixel buffer and must stay single-flight.
+// Overlap capture/encode with delivery even on a LAN. Keep the existing
+// three-credit limit so older hosts keep accepting these clients.
 int frameWindow(int rttUs, int fps) =>
-    (1 + (rttUs * fps ~/ 1000000)).clamp(1, 3);
+    (2 + (rttUs * fps ~/ 1000000)).clamp(2, 3);
 
 /// Video is independent of navigation. Only a format/control change or a
 /// software frame rebuilds the viewport. HUD updates are throttled separately.
@@ -93,6 +93,7 @@ class Live extends ChangeNotifier {
   };
   final void Function(Object) onError;
   final trail = Trail();
+  final desktopCursor = ValueNotifier<ui.Offset?>(null);
   final hud = ValueNotifier<Json>({});
   final clock = Stopwatch()..start();
   final history = <double>[];
@@ -181,7 +182,15 @@ class Live extends ChangeNotifier {
     sample(event);
     if (event['presented'] != null) return;
     for (final mark in event['marks'] ?? []) {
-      if (mark is Json) trail.add(mark);
+      if (mark is! Json) continue;
+      final m = mark['Mark'];
+      if (m is Json && m['ttl_ms'] == 0) {
+        final x = m['x'], y = m['y'];
+        if (x is num && y is num && x >= 0 && x <= 1 && y >= 0 && y <= 1)
+          desktopCursor.value = ui.Offset(x.toDouble(), y.toDouble());
+      } else {
+        trail.add(mark);
+      }
     }
     final next = event['profile'];
     final n = BigInt.from(event['telemetry']['frame']);
@@ -329,6 +338,7 @@ class Live extends ChangeNotifier {
     image?.dispose();
     hud.dispose();
     trail.dispose();
+    desktopCursor.dispose();
     unawaited(detach());
     super.dispose();
   }

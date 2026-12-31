@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import '../../core/theme/theme.dart';
+import '../controls/controls.dart';
 
 class Settings extends StatelessWidget {
   const Settings(this.app, {super.key});
@@ -31,6 +32,43 @@ class Settings extends StatelessWidget {
                 : (v) => app.run(() => app.changeStartup(v)),
           ),
         ]),
+      Panel(heading: 'Экранный геймпад', icon: Icons.sports_esports_outlined, [
+        Text(
+          'Профиль «${app.activeProfile}» • ${app.controlsEnabled ? "включён" : "выключен"}',
+        ),
+        const Text(
+          'Выберите готовый набор или добавьте кнопки по одной. Для передачи ввода нужны соответствующие права на ПК.',
+        ),
+        gap,
+        chips([
+          OutlinedButton.icon(
+            icon: const Icon(Icons.layers_outlined),
+            label: const Text('Профили'),
+            onPressed: () => profileMenu(context, app),
+          ),
+          FilledButton.icon(
+            icon: const Icon(Icons.tune),
+            label: const Text('Настроить кнопки'),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (c) => Scaffold(
+                  backgroundColor: const Color(0xff172c36),
+                  appBar: AppBar(
+                    title: const Text('Редактор раскладки'),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(c),
+                        child: const Text('Готово'),
+                      ),
+                    ],
+                  ),
+                  body: SafeArea(child: Controls(app, null, true)),
+                ),
+              ),
+            ),
+          ),
+        ]),
+      ]),
       Panel(heading: 'Профиль хоста', icon: Icons.videocam_outlined, [
         const Text('Для новых подключений и виртуальных мониторов'),
         gap,

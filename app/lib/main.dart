@@ -260,6 +260,10 @@ class Shell extends StatelessWidget {
       child: Scaffold(
         resizeToAvoidBottomInset: true,
         body: SafeArea(
+          top: !theater,
+          bottom: !theater,
+          left: !theater,
+          right: !theater,
           child: Row(
             children: [
               if (!mobile && !compact) rail(c, full),

@@ -10,6 +10,7 @@ import 'package:world_desktop/features/session/stream_view.dart';
 import 'package:world_desktop/features/audit_log/audit_log.dart';
 import 'package:world_desktop/main.dart';
 import 'package:world_desktop/core/state/startup.dart';
+import 'package:world_desktop/core/state/layout.dart';
 import 'package:world_desktop/core/ffi/engine.dart' show linuxDataHome;
 import 'package:world_desktop/core/theme/theme.dart';
 import 'package:world_desktop/features/auth/auth.dart';
@@ -35,10 +36,183 @@ class _TriggerSession extends Live {
   }
 }
 
+class _InputSession extends Live {
+  _InputSession()
+    : super(
+        'id',
+        'peer',
+        {'Physical': 1},
+        {'width': 1280, 'height': 720},
+        failWithError,
+        permissions: {'mouse': true, 'keyboard': true},
+      );
+  final events = <Json>[];
+  @override
+  Future<void> input(Json event) async {
+    events.add(event);
+  }
+}
+
 void main() {
+  testWidgets('offline editor adds and moves a button on a phone', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(720, 360);
+    addTearDown(t.view.reset);
+    final app = Desktop();
+    await t.pumpWidget(
+      MaterialApp(home: Scaffold(body: Controls(app, null, true))),
+    );
+    await t.tap(find.byTooltip('Добавить'));
+    await t.pumpAndSettle();
+    expect(find.text('Кнопка'), findsOneWidget);
+    expect(find.byType(Slider), findsOneWidget);
+    await t.ensureVisible(find.text('Сохранить'));
+    await t.tap(find.text('Сохранить'));
+    await t.pumpAndSettle();
+    expect(app.layout.single['code'], '4096');
+    await t.drag(find.text('A'), const Offset(95, 0));
+    await t.pumpAndSettle();
+    expect(app.layout.single['x'], greaterThan(.5));
+    await t.tap(find.text(defaultProfile));
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.text('+ Геймпад'));
+    await t.tap(find.text('+ Геймпад'));
+    await t.pumpAndSettle();
+    expect(app.activeProfile, 'Геймпад');
+    expect(find.text('RS'), findsOneWidget);
+    expect(app.profiles[defaultProfile]!.single['x'], greaterThan(.5));
+    await app.close();
+  });
+  test(
+    'old preferences retain endpoints when switching named layouts and fit',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('wd-profiles');
+      addTearDown(() => dir.delete(recursive: true));
+      final id = 'ca' * 32;
+      await File('${dir.path}/preferences.json').writeAsString(
+        jsonEncode({
+          'version': 1,
+          'layout': [
+            {
+              'kind': 'key',
+              'code': '17',
+              'label': 'W',
+              'toggle': false,
+              'x': .1,
+              'y': .2,
+            },
+          ],
+          'endpoints': {id: '100.96.0.5:7777'},
+          'mac': {id: '021122334455'},
+        }),
+      );
+      final app = Desktop()..folder = dir;
+      await app.restorePreferences();
+      app.switchProfile('Игры', copy: true);
+      app.layout.single.addAll({'shape': 'wide', 'size': 80, 'x': .8});
+      app.fit = 'Stretch';
+      app.controlsEnabled = false;
+      await app.flushPreferences();
+      await app.close();
+      final next = Desktop()..folder = dir;
+      await next.restorePreferences();
+      expect(next.activeProfile, 'Игры');
+      expect(next.layout.single['shape'], 'wide');
+      expect(next.layout.single['size'], 80);
+      expect(next.controlsEnabled, isFalse);
+      expect(next.fit, 'Stretch');
+      next.switchProfile(defaultProfile);
+      expect(next.layout.single['x'], .1);
+      expect(next.endpoints[id], '100.96.0.5:7777');
+      expect(next.mac[id], '021122334455');
+      expect(next.hosting, isFalse);
+      await next.close();
+    },
+  );
+  test('both control templates and all presets round trip', () {
+    for (final pad in [true, false]) {
+      final items = starterLayout(pad);
+      expect(parseLayout(jsonEncode(items)), items);
+      expect(
+        () => parseLayout(
+          jsonEncode([
+            {...items.first, 'size': 999},
+          ]),
+        ),
+        throwsFormatException,
+      );
+      expect(
+        () => parseLayout(
+          jsonEncode([
+            {...items.first, 'shape': 'bad'},
+          ]),
+        ),
+        throwsFormatException,
+      );
+    }
+    for (final e in bindings.entries) {
+      final items = [
+        for (final entry in e.value.entries)
+          {
+            'kind': e.key,
+            'code': '${entry.key}',
+            'label': entry.value,
+            'toggle': false,
+            'x': 0,
+            'y': 1,
+          },
+      ];
+      expect(parseLayout(jsonEncode(items)), items);
+    }
+    expect(keyboardCodes.length, greaterThanOrEqualTo(104));
+  });
+  testWidgets(
+    'immersive controls collapse, pointer stays visible and pinch sends no click',
+    (t) async {
+      final a = Desktop()..theater = true;
+      final live = _InputSession()
+        ..control = true
+        ..texture = 23;
+      await t.pumpWidget(
+        MaterialApp(home: Scaffold(body: StreamViewport(a, live))),
+      );
+      await t.pumpAndSettle();
+      expect(find.byType(TelemetryHud), findsNothing);
+      expect(find.byIcon(Icons.near_me), findsOneWidget);
+      expect(find.byTooltip('HUD'), findsNothing);
+      final first = await t.startGesture(const Offset(320, 300));
+      final second = await t.startGesture(const Offset(480, 300));
+      await second.moveTo(const Offset(580, 300));
+      await first.up();
+      await second.up();
+      await t.pump();
+      expect(live.events, isEmpty);
+      expect(
+        t
+            .widget<InteractiveViewer>(find.byType(InteractiveViewer))
+            .transformationController!
+            .value
+            .getMaxScaleOnAxis(),
+        greaterThan(1.0),
+      );
+      await t.tapAt(const Offset(380, 280));
+      await t.pump();
+      expect(live.events.map((e) => e['DesktopPointer']['buttons']), [1, 0]);
+      await t.tap(find.byTooltip('Показать управление'));
+      await t.pumpAndSettle();
+      expect(find.byTooltip('HUD'), findsOneWidget);
+      await t.tap(find.byTooltip('Скрыть управление'));
+      await t.pumpAndSettle();
+      expect(find.byTooltip('HUD'), findsNothing);
+      await t.pumpWidget(const SizedBox.shrink());
+      live.dispose();
+      await a.close();
+    },
+  );
   test('mobile frame requests stay bounded over WAN', () {
-    expect(frameWindow(5000, 60), 1);
-    expect(frameWindow(20000, 60), 2);
+    expect(frameWindow(0, 60), 2);
+    expect(frameWindow(5000, 60), 2);
+    expect(frameWindow(20000, 60), 3);
     expect(frameWindow(90000, 120), 3);
   });
   test('physical desktop input remains restricted to Windows owners', () {
@@ -500,6 +674,8 @@ void main() {
     expect(find.byTooltip('К подключению'), findsNothing);
     expect(t.getSize(find.byType(Texture)).height, greaterThan(initial));
     expect(t.widget<Texture>(find.byType(Texture)).textureId, 42);
+    await t.tap(find.byTooltip('Показать управление'));
+    await t.pumpAndSettle();
     await t.tap(find.byTooltip('Показать навигацию'));
     await t.pumpAndSettle();
     expect(find.byTooltip('К подключению'), findsOneWidget);
@@ -520,7 +696,7 @@ void main() {
     expect(t.widget<Texture>(find.byType(Texture)).textureId, 1234);
     expect(find.byTooltip('Ввод'), findsNothing);
     expect(find.byTooltip('Лазер'), findsOneWidget);
-    await t.tap(find.text('Fit'));
+    await t.tap(find.text('Вписать'));
     await t.pumpAndSettle();
     await t.tap(find.text('1:1'));
     await t.pumpAndSettle();

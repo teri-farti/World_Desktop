@@ -17,6 +17,10 @@ class Preferences {
     this.layout, [
     this.endpoints = const {},
     this.mac = const {},
+    this.profiles = const {},
+    this.activeProfile = defaultProfile,
+    this.controlsEnabled = true,
+    this.fit = 'Fit',
   ]);
   final Map<String, String> endpoints;
   final Map<String, String> mac;
@@ -24,9 +28,12 @@ class Preferences {
   final String hotkey;
   final Json video, pen;
   final List<Json> layout;
+  final Map<String, List<Json>> profiles;
+  final String activeProfile, fit;
+  final bool controlsEnabled;
 
   static File _file(Directory dir) => File('${dir.path}/preferences.json');
-  static const _limit = 128 * 1024;
+  static const _limit = 2 * 1024 * 1024;
   static Future<Preferences?> read(Directory dir) async {
     final file = _file(dir);
     if (!await file.exists()) return null;
@@ -57,6 +64,16 @@ class Preferences {
                 normalizeMac(entry.value) != null)
               entry.key: normalizeMac(entry.value)!,
       },
+      readProfiles(raw['profiles']),
+      raw['activeProfile'] is String &&
+              raw['activeProfile'].length <= 32 &&
+              raw['activeProfile'].trim().isNotEmpty
+          ? raw['activeProfile']
+          : defaultProfile,
+      raw['controlsEnabled'] != false,
+      const ['Fit', 'Fill', 'Stretch', '1:1'].contains(raw['fit'])
+          ? raw['fit']
+          : 'Fit',
     );
   }
 
@@ -106,6 +123,10 @@ class Preferences {
         'video': _video(video),
         'pen': _pen(pen),
         'layout': layout,
+        'profiles': profiles,
+        'activeProfile': activeProfile,
+        'controlsEnabled': controlsEnabled,
+        'fit': fit,
         'endpoints': endpoints,
         'mac': mac,
       }),

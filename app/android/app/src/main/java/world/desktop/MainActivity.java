@@ -26,6 +26,24 @@ public final class MainActivity extends FlutterActivity {
   private boolean writing, tracking;
   private MethodChannel.Result permission;
   private boolean askedNotifications;
+  private boolean fullscreen;
+  private int previousOrientation;
+
+  private void updateBars() {
+    android.view.WindowInsetsController bars = getWindow().getInsetsController();
+    if (bars == null) return;
+    if (fullscreen) {
+      bars.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+      bars.hide(android.view.WindowInsets.Type.systemBars());
+    } else {
+      bars.show(android.view.WindowInsets.Type.systemBars());
+    }
+  }
+
+  @Override public void onWindowFocusChanged(boolean focused) {
+    super.onWindowFocusChanged(focused);
+    if (focused && fullscreen) updateBars();
+  }
 
   private void ask(String name, MethodChannel.Result result) {
     if (checkSelfPermission(name) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -229,6 +247,18 @@ public final class MainActivity extends FlutterActivity {
                        & BatteryManager.BATTERY_PLUGGED_USB)
                     != 0);
             return;
+          }
+          case "fullscreen": {
+            boolean enabled = Boolean.TRUE.equals(call.arguments);
+            if (enabled != fullscreen) {
+              if (enabled) previousOrientation = getRequestedOrientation();
+              fullscreen = enabled;
+              setRequestedOrientation(enabled
+                  ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                  : previousOrientation);
+            }
+            updateBars();
+            break;
           }
           case "background":
             result.success(!outputs.isEmpty() && moveTaskToBack(true));

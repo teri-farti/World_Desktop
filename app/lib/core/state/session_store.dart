@@ -13,6 +13,7 @@ import 'permissions.dart';
 import 'pairing.dart';
 import 'preferences.dart';
 import 'startup.dart';
+import 'layout.dart';
 
 class Seat {
   Seat(this.display, this.id, this.name);
@@ -104,7 +105,15 @@ class Desktop extends Cubit<int> {
           }),
         ),
       );
-  bool theater = false;
+  bool _theater = false;
+  bool get theater => _theater;
+  set theater(bool value) {
+    if (_theater == value) return;
+    _theater = value;
+    if (Platform.isAndroid)
+      unawaited(run(() => native.invokeMethod<void>('fullscreen', value)));
+  }
+
   bool dark = true, hosting = false, busy = false, pip = false;
   bool get connected => identity != null && failure == null;
   String pin = '', address = '127.0.0.1:7777', transport = 'tcp';
@@ -146,6 +155,29 @@ class Desktop extends Cubit<int> {
     'dpi': 160,
   };
   List<Json> layout = [];
+  final profiles = <String, List<Json>>{};
+  String activeProfile = defaultProfile, fit = 'Fit';
+  bool controlsEnabled = true;
+  void switchProfile(String name, {bool copy = false}) {
+    name = name.trim();
+    if (name.isEmpty || name.length > 32)
+      throw const FormatException('Укажите имя до 32 символов');
+    if (copy && (name == activeProfile || profiles.containsKey(name)))
+      throw const FormatException('Имя уже занято');
+    if (name != activeProfile) {
+      if (!profiles.containsKey(name) && profiles.length >= 15)
+        throw const FormatException('До 16 профилей');
+      profiles[activeProfile] = layout;
+      layout =
+          profiles.remove(name) ??
+          (copy ? parseLayout(jsonEncode(layout)) : []);
+      activeProfile = name;
+    }
+    controlsEnabled = true;
+    savePreferences();
+    update();
+  }
+
   List<Json> contacts = [];
   List<Source> targets = [];
   List<List<dynamic>> outputs = [];
@@ -314,6 +346,13 @@ class Desktop extends Cubit<int> {
     video.addAll(prefs.video);
     pen.addAll(prefs.pen);
     layout = prefs.layout;
+    activeProfile = prefs.activeProfile;
+    profiles
+      ..clear()
+      ..addAll(prefs.profiles)
+      ..remove(activeProfile);
+    fit = prefs.fit;
+    controlsEnabled = prefs.controlsEnabled;
     endpoints
       ..clear()
       ..addAll(prefs.endpoints);
@@ -342,6 +381,10 @@ class Desktop extends Cubit<int> {
       layout,
       Map.of(endpoints),
       Map.of(mac),
+      Map.of(profiles),
+      activeProfile,
+      controlsEnabled,
+      fit,
     );
     return _writing = _writing.then((_) => run(() => prefs.write(path)));
   }
@@ -626,6 +669,7 @@ class Desktop extends Cubit<int> {
       streams[sid] = live;
       live.listen = live.permissions['audio'] == true;
       _active = streams.length - 1;
+      if (Platform.isAndroid) theater = true;
       go(2);
       try {
         await live.start();

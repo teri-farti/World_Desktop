@@ -143,7 +143,9 @@ impl Capture for Desktop {
     }
     fn next_frame(&mut self) -> io::Result<Frame<Pixels>> {
         let timeout = if self.previous.is_some() {
-            Duration::from_millis(80)
+            // The host already paces capture. Don't hold its input loop for
+            // several frame periods when DXGI has no new desktop image.
+            Duration::from_millis(12)
         } else {
             Duration::from_secs(2)
         };

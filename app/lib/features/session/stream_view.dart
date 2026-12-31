@@ -131,7 +131,8 @@ class _SessionsState extends State<Sessions> {
                   ],
                 )
               : GestureDetector(
-                  onHorizontalDragEnd: Platform.isAndroid && all.length > 1
+                  onHorizontalDragEnd:
+                      Platform.isAndroid && all.length > 1 && !app.theater
                       ? (d) => setState(
                           () => app.active =
                               (selected + (d.primaryVelocity! < 0 ? 1 : -1)) %
@@ -230,9 +231,15 @@ class _StreamState extends State<StreamViewport> {
   final keys = <int>{};
   Live get live => widget.live;
   Desktop get app => widget.app;
-  String fit = 'Fit', tool = 'Zoom';
-  int hud = 1;
-  bool software = false, edit = false, gate = false;
+  String tool = 'Zoom';
+  String get fit => app.fit;
+  int hud = 0;
+  bool edit = false, gate = false;
+  bool expanded = false;
+  final fingers = <int, Offset>{};
+  PointerDownEvent? pending;
+  bool pinching = false;
+  bool get showBar => !app.theater || expanded || edit;
   int lastMark = 0;
   Rect area = Rect.zero;
   bool get input => live.control && tool == 'Ввод' && !edit;
@@ -244,19 +251,34 @@ class _StreamState extends State<StreamViewport> {
   void initState() {
     super.initState();
     live.addListener(sync);
+    cursor.value = live.desktopCursor.value;
+    live.desktopCursor.addListener(trackDesktopCursor);
     sync();
+  }
+
+  void trackDesktopCursor() {
+    if (contact == null &&
+        pending == null &&
+        !pinching &&
+        !edit &&
+        (input || tool == 'Zoom')) {
+      cursor.value = live.desktopCursor.value;
+    }
   }
 
   void sync() {
     if (live.control && initialMode) {
       initialMode = false;
-      if (physical &&
-          (live.permissions['mouse'] == true ||
-              live.permissions['keyboard'] == true)) {
+      if (live.permissions['mouse'] == true ||
+          live.permissions['keyboard'] == true ||
+          live.permissions['gamepad'] == true) {
         tool = 'Ввод';
       }
     }
     if (!live.control) {
+      fingers.clear();
+      pinching = false;
+      pending = null;
       contact = null;
       keys.clear();
       if (tool == 'Ввод') tool = 'Zoom';
@@ -303,6 +325,7 @@ class _StreamState extends State<StreamViewport> {
   }
 
   void release() {
+    pending = null;
     contact = null;
     for (final n in keys) {
       live.input({
@@ -320,6 +343,7 @@ class _StreamState extends State<StreamViewport> {
   void dispose() {
     release();
     live.removeListener(sync);
+    live.desktopCursor.removeListener(trackDesktopCursor);
     if (Platform.isAndroid)
       app.run(() => native.invokeMethod<void>('input', {'id': ''}));
     cursor.dispose();
@@ -327,9 +351,87 @@ class _StreamState extends State<StreamViewport> {
     super.dispose();
   }
 
+  // Hold a stationary first touch until release so pinching never starts
+  // with an accidental desktop click. Dragging commits the held press.
+  void gesture(PointerEvent e) {
+    if (e.kind != PointerDeviceKind.touch || tool == 'Zoom' || edit) {
+      if (e is PointerUpEvent || e is PointerCancelEvent) {
+        fingers.remove(e.pointer);
+        if (fingers.isEmpty) pinching = false;
+      }
+      if (tool == 'Zoom' && e.kind == PointerDeviceKind.touch) return;
+      if (e is PointerCancelEvent) {
+        release();
+        return;
+      }
+      pointer(e);
+      return;
+    }
+    if (e is PointerDownEvent) {
+      fingers[e.pointer] = e.localPosition;
+      if (fingers.length == 1) {
+        pending = e;
+      } else {
+        pinching = true;
+        if (contact != null) release();
+        pending = null;
+      }
+      return;
+    }
+    if (!fingers.containsKey(e.pointer)) return;
+    if (e is PointerUpEvent || e is PointerCancelEvent) {
+      fingers.remove(e.pointer);
+      if (!pinching && e is PointerUpEvent) {
+        if (pending != null) pointer(pending!);
+        pointer(e);
+      } else if (!pinching) {
+        release();
+      }
+      pending = null;
+      if (fingers.isEmpty) {
+        pinching = false;
+        bounds();
+      }
+      return;
+    }
+    final old = fingers[e.pointer]!;
+    fingers[e.pointer] = e.localPosition;
+    if (pinching) {
+      if (fingers.length != 2) return;
+      final anchor = fingers.entries
+          .firstWhere((v) => v.key != e.pointer)
+          .value;
+      final before = (old - anchor).distance;
+      if (before < 1) return;
+      final current = transform.value.getMaxScaleOnAxis();
+      final next = (current * (e.localPosition - anchor).distance / before)
+          .clamp(1.0, 10.0);
+      final scene = transform.toScene((old + anchor) / 2);
+      final delta = (e.localPosition + anchor) / 2 - scene * next;
+      final box = view.currentContext?.findRenderObject() as RenderBox?;
+      if (box == null || !box.hasSize) return;
+      transform.value = Matrix4.identity()
+        ..setEntry(0, 0, next)
+        ..setEntry(1, 1, next)
+        ..setEntry(0, 3, delta.dx.clamp(box.size.width * (1 - next), 0.0))
+        ..setEntry(1, 3, delta.dy.clamp(box.size.height * (1 - next), 0.0));
+      return;
+    }
+    if (pending != null) {
+      if ((pending!.localPosition - e.localPosition).distance < 5) return;
+      pointer(pending!);
+      pending = null;
+    }
+    pointer(e);
+  }
+
   void pointer(PointerEvent e) {
     final p = transform.toScene(e.localPosition);
-    cursor.value = e.localPosition;
+    if (!area.isEmpty)
+      cursor.value = Offset(
+        ((p.dx - area.left) / area.width).clamp(0, 1),
+        ((p.dy - area.top) / area.height).clamp(0, 1),
+      );
     if (edit || tool == 'Zoom') return;
     if (input &&
         app.pen['enabled'] &&
@@ -365,7 +467,7 @@ class _StreamState extends State<StreamViewport> {
         'Mouse': {
           'dx': d.dx.round(),
           'dy': d.dy.round(),
-          'buttons': e.buttons & 7,
+          'buttons': e.buttons & 31,
         },
       });
       if (Platform.isAndroid && app.pen['activation'] == 'aim')
@@ -422,22 +524,17 @@ class _StreamState extends State<StreamViewport> {
       },
       child: Builder(
         builder: (c) => MouseRegion(
-          cursor: software
-              ? SystemMouseCursors.none
-              : tool == 'Перо'
-              ? SystemMouseCursors.precise
-              : SystemMouseCursors.basic,
-          onExit: (_) => cursor.value = null,
+          cursor: SystemMouseCursors.none,
           child: Listener(
             key: view,
             onPointerDown: (e) {
               Focus.of(c).requestFocus();
-              pointer(e);
+              gesture(e);
             },
             onPointerHover: pointer,
-            onPointerMove: pointer,
-            onPointerUp: pointer,
-            onPointerCancel: (_) => release(),
+            onPointerMove: gesture,
+            onPointerUp: gesture,
+            onPointerCancel: gesture,
             child: Stack(
               fit: StackFit.expand,
               children: [
@@ -476,26 +573,48 @@ class _StreamState extends State<StreamViewport> {
                     ],
                   ),
                 ),
-                if (software)
-                  IgnorePointer(
-                    child: ValueListenableBuilder(
+                IgnorePointer(
+                  child: ListenableBuilder(
+                    listenable: transform,
+                    builder: (_, child) => ValueListenableBuilder(
                       valueListenable: cursor,
-                      builder: (_, pos, _) => Stack(
-                        children: [
-                          if (pos != null)
+                      builder: (_, pos, _) {
+                        final point = MatrixUtils.transformPoint(
+                          transform.value,
+                          Offset(
+                            area.left + area.width * (pos?.dx ?? .5),
+                            area.top + area.height * (pos?.dy ?? .5),
+                          ),
+                        );
+                        return Stack(
+                          children: [
                             Positioned(
-                              left: pos.dx - 4,
-                              top: pos.dy - 4,
-                              child: const Icon(
-                                Icons.near_me,
-                                color: Colors.white,
-                                shadows: [Shadow(blurRadius: 5)],
+                              left: point.dx.clamp(
+                                0.0,
+                                (size.width - 23).clamp(0.0, double.infinity),
+                              ),
+                              top: point.dy.clamp(
+                                0.0,
+                                (size.height - 23).clamp(0.0, double.infinity),
+                              ),
+                              child: Transform.flip(
+                                flipX: true,
+                                child: const Icon(
+                                  Icons.near_me,
+                                  color: Colors.white,
+                                  shadows: [
+                                    Shadow(blurRadius: 4, color: Colors.black),
+                                    Shadow(blurRadius: 2, color: Colors.black),
+                                  ],
+                                ),
                               ),
                             ),
-                        ],
-                      ),
+                          ],
+                        );
+                      },
                     ),
                   ),
+                ),
               ],
             ),
           ),
@@ -511,23 +630,47 @@ class _StreamState extends State<StreamViewport> {
       children: [
         Expanded(
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(app.theater ? 0 : 14),
             child: ColoredBox(
               color: Colors.black,
               child: Stack(
                 fit: StackFit.expand,
                 children: [
                   LayoutBuilder(builder: canvas),
-                  if (input ||
+                  if (input && app.controlsEnabled ||
                       edit ||
                       live.microphone && live.audioProfile['ptt'] == true)
-                    Controls(app, live, edit, pttOnly: !input && !edit),
+                    Controls(
+                      app,
+                      live,
+                      edit,
+                      key: ValueKey(app.activeProfile),
+                      pttOnly: (!input || !app.controlsEnabled) && !edit,
+                    ),
                   if (input &&
                       app.pen['enabled'] &&
                       live.permissions['keyboard'] == true)
                     Align(
                       alignment: Alignment.centerLeft,
                       child: PenKeys(live),
+                    ),
+                  if (!showBar)
+                    Positioned(
+                      right: 8 + MediaQuery.viewPaddingOf(c).right,
+                      bottom: 6,
+                      child: Material(
+                        color: Colors.black54,
+                        shape: const CircleBorder(),
+                        child: IconButton(
+                          tooltip: 'Показать управление',
+                          icon: const Icon(
+                            Icons.keyboard_arrow_up,
+                            color: Colors.white,
+                            size: 21,
+                          ),
+                          onPressed: () => setState(() => expanded = true),
+                        ),
+                      ),
                     ),
                   if (hud > 0)
                     Positioned(
@@ -553,205 +696,241 @@ class _StreamState extends State<StreamViewport> {
             ),
           ),
         ),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: [
-              IconButton(
-                tooltip: app.theater
-                    ? 'Показать навигацию'
-                    : 'Развернуть поток',
-                icon: Icon(
-                  app.theater ? Icons.fullscreen_exit : Icons.fullscreen,
-                ),
-                onPressed: () {
-                  app.theater = !app.theater;
-                  app.update();
-                },
-              ),
-              badge(live.control ? live.slot ?? 'Управление' : 'Наблюдатель'),
-              if (live.control && live.permissions['wake'] == true)
-                TextButton.icon(
-                  icon: const Icon(Icons.power_settings_new),
-                  label: const Text('Разбудить другой ПК'),
-                  onPressed: () =>
-                      app.run(() => api.wakeViaHost(sessionId: live.id)),
-                ),
-              if (input &&
-                  physical &&
-                  live.permissions['keyboard'] == true) ...[
+        if (showBar)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                if (app.theater)
+                  IconButton(
+                    tooltip: 'Скрыть управление',
+                    onPressed: () {
+                      release();
+                      setState(() {
+                        expanded = false;
+                        edit = false;
+                      });
+                      sync();
+                    },
+                    icon: const Icon(Icons.keyboard_arrow_down),
+                  ),
                 IconButton(
-                  tooltip: 'Ввести текст',
-                  icon: const Icon(Icons.keyboard),
-                  onPressed: () async {
-                    final text = await ask(c, 'Текст для активного окна ПК');
-                    if (!mounted || !input || text == null || text.isEmpty)
-                      return;
-                    if (text.length > 1024) {
-                      app.notify('За раз можно отправить до 1024 символов');
-                      return;
-                    }
-                    await live.input({'DesktopText': text});
+                  tooltip: app.theater
+                      ? 'Показать навигацию'
+                      : 'Развернуть поток',
+                  icon: Icon(
+                    app.theater ? Icons.fullscreen_exit : Icons.fullscreen,
+                  ),
+                  onPressed: () {
+                    app.theater = !app.theater;
+                    expanded = false;
+                    app.update();
                   },
                 ),
-                for (final key in {
-                  'Enter': 28,
-                  'Backspace': 14,
-                  'Esc': 1,
-                  'Tab': 15,
-                }.entries)
-                  TextButton(
-                    onPressed: () {
-                      for (final down in [true, false]) {
-                        live.input({
-                          'Key': {'scan': key.value, 'down': down},
-                        });
-                      }
-                    },
-                    child: Text(key.key),
-                  ),
-              ],
-              if (input && physical && live.permissions['mouse'] == true) ...[
-                if (Platform.isAndroid)
-                  IconButton(
-                    tooltip: 'Следующее касание — правый клик',
-                    icon: const Icon(Icons.touch_app),
-                    color: rightClick ? mint : null,
-                    onPressed: () => setState(() => rightClick = !rightClick),
-                  ),
-                for (final up in [true, false])
-                  IconButton(
-                    tooltip: up ? 'Прокрутить вверх' : 'Прокрутить вниз',
-                    icon: Icon(up ? Icons.arrow_upward : Icons.arrow_downward),
-                    onPressed: () => live.input({'Wheel': up ? 120 : -120}),
-                  ),
-              ],
-              IconButton(
-                tooltip: 'Аудио и микшер',
-                icon: Icon(
-                  live.listening && !live.muted
-                      ? Icons.volume_up
-                      : Icons.volume_off,
+                IconButton(
+                  tooltip: 'HUD',
+                  onPressed: () => setState(() => hud = (hud + 1) % 3),
+                  icon: const Icon(Icons.speed),
                 ),
-                onPressed: () => showDialog<void>(
-                  context: c,
-                  builder: (_) => AudioPanel(app, live),
-                ),
-              ),
-              if (live.microphone && live.audioProfile['ptt'] == true)
-                Listener(
-                  onPointerDown: (_) => app.talk(live, true),
-                  onPointerUp: (_) => app.talk(live, false),
-                  onPointerCancel: (_) => app.talk(live, false),
+                PopupMenuButton<String>(
+                  initialValue: fit,
+                  onSelected: (v) => setState(() {
+                    app.fit = v;
+                    app.savePreferences();
+                    transform.value = Matrix4.identity();
+                  }),
+                  itemBuilder: (_) => [
+                    for (final e in const {
+                      'Fit': 'Вписать',
+                      'Fill': 'Заполнить с обрезкой',
+                      'Stretch': 'Растянуть на весь экран',
+                      '1:1': '1:1',
+                    }.entries)
+                      PopupMenuItem(value: e.key, child: Text(e.value)),
+                  ],
                   child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: badge('PTT', live.transmitting ? mint : coral),
+                    padding: const EdgeInsets.all(10),
+                    child: Text(
+                      const {
+                            'Fit': 'Вписать',
+                            'Fill': 'Заполнить',
+                            'Stretch': 'Растянуть',
+                          }[fit] ??
+                          fit,
+                    ),
                   ),
-                )
-              else if (live.transmitting)
-                const Icon(Icons.mic, color: mint),
-              if (live.control) Exchange(app, live),
-              if (!live.control && live.permissions['request_control'] == true)
-                IconButton(
-                  tooltip: 'Запросить управление',
-                  onPressed: () => live.overlay('RequestControl'),
-                  icon: const Icon(Icons.pan_tool_alt_outlined),
                 ),
-              IconButton(
-                tooltip: 'HUD',
-                onPressed: () => setState(() => hud = (hud + 1) % 3),
-                icon: const Icon(Icons.speed),
-              ),
-              PopupMenuButton<String>(
-                initialValue: fit,
-                onSelected: (v) => setState(() {
-                  fit = v;
-                  transform.value = Matrix4.identity();
-                }),
-                itemBuilder: (_) => [
-                  for (final v in ['Fit', 'Fill', 'Stretch', '1:1'])
-                    PopupMenuItem(value: v, child: Text(v)),
-                ],
-                child: Padding(
-                  padding: const EdgeInsets.all(10),
-                  child: Text(fit),
-                ),
-              ),
-              for (final e in {
-                'Zoom': Icons.zoom_in,
-                if (live.permissions['pointer'] == true) 'Лазер': Icons.adjust,
-                if (live.permissions['annotate'] == true)
-                  'Перо': Icons.draw_outlined,
-                if (live.control) 'Ввод': Icons.mouse_outlined,
-              }.entries)
                 IconButton(
-                  tooltip: e.key,
-                  isSelected: tool == e.key,
-                  color: tool == e.key ? colors(c).primary : null,
+                  tooltip: 'Профили управления',
+                  onPressed: () => profileMenu(c, app),
+                  icon: const Icon(Icons.layers_outlined),
+                ),
+                IconButton(
+                  tooltip: 'Редактор раскладки',
                   onPressed: () {
                     release();
                     setState(() {
-                      tool = e.key;
-                      edit = false;
+                      edit = !edit;
+                      if (edit && live.control) tool = 'Ввод';
                     });
                     sync();
                   },
-                  icon: Icon(e.value),
+                  icon: Icon(edit ? Icons.done : Icons.sports_esports_outlined),
                 ),
-              IconButton(
-                tooltip: 'Программный курсор',
-                onPressed: () => setState(() => software = !software),
-                icon: Icon(software ? Icons.near_me : Icons.near_me_outlined),
-              ),
-              IconButton(
-                tooltip: 'Редактор раскладки',
-                onPressed: () {
-                  release();
-                  setState(() => edit = !edit);
-                  sync();
-                },
-                icon: Icon(edit ? Icons.done : Icons.sports_esports_outlined),
-              ),
-              if (Platform.isAndroid) ...[
-                IconButton(
-                  tooltip: 'Центрировать',
-                  onPressed: () => native.invokeMethod('center'),
-                  icon: const Icon(Icons.my_location),
-                ),
-                if (app.pen['activation'] == 'switch')
-                  IconButton(
-                    tooltip: 'Гироскоп',
-                    onPressed: () {
-                      setState(() => gate = !gate);
-                      native.invokeMethod('gate', gate);
-                    },
-                    icon: Icon(
-                      Icons.screen_rotation,
-                      color: gate ? mint : null,
-                    ),
+                badge(live.control ? live.slot ?? 'Управление' : 'Наблюдатель'),
+                if (live.control && live.permissions['wake'] == true)
+                  TextButton.icon(
+                    icon: const Icon(Icons.power_settings_new),
+                    label: const Text('Разбудить другой ПК'),
+                    onPressed: () =>
+                        app.run(() => api.wakeViaHost(sessionId: live.id)),
                   ),
-              ],
-              qrButton('Session ID', live.id),
-              if (Platform.isAndroid)
+                if (input &&
+                    physical &&
+                    live.permissions['keyboard'] == true) ...[
+                  IconButton(
+                    tooltip: 'Ввести текст',
+                    icon: const Icon(Icons.keyboard),
+                    onPressed: () async {
+                      final text = await ask(c, 'Текст для активного окна ПК');
+                      if (!mounted || !input || text == null || text.isEmpty)
+                        return;
+                      if (text.length > 1024) {
+                        app.notify('За раз можно отправить до 1024 символов');
+                        return;
+                      }
+                      await live.input({'DesktopText': text});
+                    },
+                  ),
+                  for (final key in {
+                    'Enter': 28,
+                    'Backspace': 14,
+                    'Esc': 1,
+                    'Tab': 15,
+                  }.entries)
+                    TextButton(
+                      onPressed: () {
+                        for (final down in [true, false]) {
+                          live.input({
+                            'Key': {'scan': key.value, 'down': down},
+                          });
+                        }
+                      },
+                      child: Text(key.key),
+                    ),
+                ],
+                if (input && physical && live.permissions['mouse'] == true) ...[
+                  if (Platform.isAndroid)
+                    IconButton(
+                      tooltip: 'Следующее касание — правый клик',
+                      icon: const Icon(Icons.touch_app),
+                      color: rightClick ? mint : null,
+                      onPressed: () => setState(() => rightClick = !rightClick),
+                    ),
+                  for (final up in [true, false])
+                    IconButton(
+                      tooltip: up ? 'Прокрутить вверх' : 'Прокрутить вниз',
+                      icon: Icon(
+                        up ? Icons.arrow_upward : Icons.arrow_downward,
+                      ),
+                      onPressed: () => live.input({'Wheel': up ? 120 : -120}),
+                    ),
+                ],
                 IconButton(
-                  tooltip: 'Свернуть без отключения',
-                  onPressed: () => app.run(() async {
-                    if (await native.invokeMethod<bool>('background') != true) {
-                      app.notify('Для сворачивания нажмите кнопку «Домой».');
-                    }
-                  }),
-                  icon: const Icon(Icons.minimize),
+                  tooltip: 'Аудио и микшер',
+                  icon: Icon(
+                    live.listening && !live.muted
+                        ? Icons.volume_up
+                        : Icons.volume_off,
+                  ),
+                  onPressed: () => showDialog<void>(
+                    context: c,
+                    builder: (_) => AudioPanel(app, live),
+                  ),
                 ),
-              copy(live.id),
-              IconButton(
-                tooltip: 'Отключиться',
-                onPressed: () =>
-                    app.run(() => api.disconnect(sessionId: live.id)),
-                icon: const Icon(Icons.cancel, color: coral),
-              ),
-            ],
+                if (live.microphone && live.audioProfile['ptt'] == true)
+                  Listener(
+                    onPointerDown: (_) => app.talk(live, true),
+                    onPointerUp: (_) => app.talk(live, false),
+                    onPointerCancel: (_) => app.talk(live, false),
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: badge('PTT', live.transmitting ? mint : coral),
+                    ),
+                  )
+                else if (live.transmitting)
+                  const Icon(Icons.mic, color: mint),
+                if (live.control) Exchange(app, live),
+                if (!live.control &&
+                    live.permissions['request_control'] == true)
+                  IconButton(
+                    tooltip: 'Запросить управление',
+                    onPressed: () => live.overlay('RequestControl'),
+                    icon: const Icon(Icons.pan_tool_alt_outlined),
+                  ),
+                for (final e in {
+                  'Zoom': Icons.zoom_in,
+                  if (live.permissions['pointer'] == true)
+                    'Лазер': Icons.adjust,
+                  if (live.permissions['annotate'] == true)
+                    'Перо': Icons.draw_outlined,
+                  if (live.control) 'Ввод': Icons.mouse_outlined,
+                }.entries)
+                  IconButton(
+                    tooltip: e.key,
+                    isSelected: tool == e.key,
+                    color: tool == e.key ? colors(c).primary : null,
+                    onPressed: () {
+                      release();
+                      setState(() {
+                        tool = e.key;
+                        edit = false;
+                      });
+                      sync();
+                    },
+                    icon: Icon(e.value),
+                  ),
+                if (Platform.isAndroid) ...[
+                  IconButton(
+                    tooltip: 'Центрировать',
+                    onPressed: () => native.invokeMethod('center'),
+                    icon: const Icon(Icons.my_location),
+                  ),
+                  if (app.pen['activation'] == 'switch')
+                    IconButton(
+                      tooltip: 'Гироскоп',
+                      onPressed: () {
+                        setState(() => gate = !gate);
+                        native.invokeMethod('gate', gate);
+                      },
+                      icon: Icon(
+                        Icons.screen_rotation,
+                        color: gate ? mint : null,
+                      ),
+                    ),
+                ],
+                qrButton('Session ID', live.id),
+                if (Platform.isAndroid)
+                  IconButton(
+                    tooltip: 'Свернуть без отключения',
+                    onPressed: () => app.run(() async {
+                      if (await native.invokeMethod<bool>('background') !=
+                          true) {
+                        app.notify('Для сворачивания нажмите кнопку «Домой».');
+                      }
+                    }),
+                    icon: const Icon(Icons.minimize),
+                  ),
+                copy(live.id),
+                IconButton(
+                  tooltip: 'Отключиться',
+                  onPressed: () =>
+                      app.run(() => api.disconnect(sessionId: live.id)),
+                  icon: const Icon(Icons.cancel, color: coral),
+                ),
+              ],
+            ),
           ),
-        ),
       ],
     ),
   );
