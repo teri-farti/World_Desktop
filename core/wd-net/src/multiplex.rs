@@ -116,10 +116,14 @@ fn start<R: AsyncRead + Send + Unpin + 'static, W: AsyncWrite + Send + Unpin + '
     tasks.push(tokio::spawn(async move {
         loop {
             tokio::select! {
+                biased;
                 // A full media queue must never swallow PTT release.
                 Some(bytes) = command_out.recv() => {
                     if write_record(&mut tx, Channel::Audio, &bytes).await.is_err() { break }
                 }
+                // Drain ready Opus packets before starting a large TCP record.
+                // Both audio queues are bounded, so continuous capture cannot
+                // build an unbounded backlog.
                 Some(bytes) = audio_out.recv() => {
                     if write_record(&mut tx, Channel::Audio, &bytes).await.is_err() { break }
                 }

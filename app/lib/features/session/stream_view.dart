@@ -442,7 +442,8 @@ class _StreamState extends State<StreamViewport> {
       return;
     if (input) {
       if (live.permissions['mouse'] != true) return;
-      if (physical && e.kind == PointerDeviceKind.touch) {
+      if ((physical || live.target.containsKey('Game')) &&
+          e.kind == PointerDeviceKind.touch) {
         if (e is PointerDownEvent && contact == null && area.contains(p))
           contact = e.pointer;
         if (contact != e.pointer || area.isEmpty) return;
@@ -786,7 +787,7 @@ class _StreamState extends State<StreamViewport> {
                         app.run(() => api.wakeViaHost(sessionId: live.id)),
                   ),
                 if (input &&
-                    physical &&
+                    (physical || live.target.containsKey('Game')) &&
                     live.permissions['keyboard'] == true) ...[
                   IconButton(
                     tooltip: 'Ввести текст',
@@ -819,7 +820,9 @@ class _StreamState extends State<StreamViewport> {
                       child: Text(key.key),
                     ),
                 ],
-                if (input && physical && live.permissions['mouse'] == true) ...[
+                if (input &&
+                    (physical || live.target.containsKey('Game')) &&
+                    live.permissions['mouse'] == true) ...[
                   if (Platform.isAndroid)
                     IconButton(
                       tooltip: 'Следующее касание — правый клик',

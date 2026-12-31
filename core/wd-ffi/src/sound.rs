@@ -314,15 +314,19 @@ pub fn client(id: SessionId, mut link: AudioLink, controls: Controls) -> ResultO
             }
             if let (Some(b), Some(s)) = (&mut rx, &mut speaker) {
                 s.level(if opts.muted { 0. } else { opts.volume });
-                if let Some(pcm) = b.pull(
-                    now,
-                    controls.clock(),
-                    wd_audio::DEVICE_US.load(Ordering::Relaxed),
-                ) {
+                // Catch up after a scheduling delay without sleeping between
+                // overdue quanta. Bound the work so microphone/PTT stay live.
+                let video = controls.clock();
+                let device = wd_audio::DEVICE_US.load(Ordering::Relaxed);
+                for _ in 0..4 {
+                    let Some(pcm) = b.pull(now, video, device) else {
+                        break;
+                    };
                     if let Err(e) = s.write(pcm) {
                         emit(json!({"session":sid,"audio_error":error(e)}));
                         rejected = true;
                         controls.settings.lock().map_err(error)?.listen = false;
+                        break;
                     }
                 }
                 if telemetry.elapsed() >= Duration::from_millis(250) {
@@ -637,9 +641,15 @@ mod desktop {
                             }
                             return Err(error(e));
                         }
-                        if c.device.input.slots() >= c.pcm.len() {
-                            let pending_us = c.device.input.slots() as u64 * 1000
-                                / (48 * profile.channels as u64);
+                        // A single WASAPI loopback period can contain several
+                        // Opus packets. Recheck permissions before each send.
+                        for _ in 0..4 {
+                            let available = c.device.input.slots();
+                            if available < c.pcm.len() {
+                                break;
+                            }
+                            let pending_us =
+                                available as u64 * 1000 / (48 * profile.channels as u64);
                             let capture_time =
                                 (origin.elapsed().as_micros() as u64).saturating_sub(pending_us);
                             let _ = c.device.input.pop_partial_slice(&mut c.pcm);

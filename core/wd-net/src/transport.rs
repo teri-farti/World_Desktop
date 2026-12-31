@@ -29,22 +29,41 @@ pub(super) async fn write_record(
     if data.is_empty() || data.len() > limit(&c) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    tx.write_u8(c as u8).await?;
-    tx.write_u32(data.len() as u32).await?;
-    tx.write_all(data).await?;
+    // TCP_NODELAY is intentional. Submit a complete record in one syscall
+    // instead of emitting two tiny segments before each payload.
+    let mut header = [0; 5];
+    header[0] = c as u8;
+    header[1..].copy_from_slice(&(data.len() as u32).to_be_bytes());
+    if tx.is_write_vectored() {
+        let mut parts = [io::IoSlice::new(&header), io::IoSlice::new(data)];
+        let mut remaining = &mut parts[..];
+        while !remaining.is_empty() {
+            let written = tx.write_vectored(remaining).await?;
+            if written == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            io::IoSlice::advance_slices(&mut remaining, written);
+        }
+    } else {
+        tx.write_all(&header).await?;
+        tx.write_all(data).await?;
+    }
     tx.flush().await
 }
 pub(super) async fn read_record(
     rx: &mut (impl AsyncRead + Unpin),
 ) -> io::Result<(Channel, Vec<u8>)> {
-    let c = match rx.read_u8().await? {
+    let mut header = [0; 5];
+    rx.read_exact(&mut header).await?;
+    let [channel, a, b, c, d] = header;
+    let n = u32::from_be_bytes([a, b, c, d]) as usize;
+    let c = match channel {
         0 => Channel::ReliableControl,
         1 => Channel::Video,
         2 => Channel::Audio,
         3 => Channel::Input,
         _ => return Err(io::ErrorKind::InvalidData.into()),
     };
-    let n = rx.read_u32().await? as usize;
     if n == 0 || n > limit(&c) {
         return Err(io::ErrorKind::InvalidData.into());
     }

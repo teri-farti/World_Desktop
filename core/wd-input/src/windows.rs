@@ -326,6 +326,7 @@ fn desktop_coordinates_include_negative_monitor_origins() {
 
 pub struct WindowSink {
     hwnd: usize,
+    station: Option<u64>,
     pid: u32,
     x: i32,
     y: i32,
@@ -340,11 +341,19 @@ impl WindowSink {
         }
         Ok(Self {
             hwnd,
+            station: None,
             pid,
             x: 0,
             y: 0,
             buttons: 0,
         })
+    }
+    pub fn bind_station(&mut self, monitor: u64, pid: u32) -> Result<(), Error> {
+        if monitor == 0 || self.pid != pid || !self.valid() {
+            return Err(Error::Denied);
+        }
+        self.station = Some(monitor);
+        Ok(())
     }
     fn valid(&self) -> bool {
         let mut pid = 0;
@@ -368,10 +377,20 @@ impl WindowSink {
 }
 impl SeatSink for WindowSink {
     fn focused(&self, target: &Target) -> bool {
+        use windows_sys::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONULL};
         matches!(target,Target::Window(w)|Target::Game(w) if *w==self.hwnd as u64)
             && self.valid()
             && desktop_available()
-            && unsafe { GetForegroundWindow() as usize == self.hwnd }
+            && unsafe {
+                match self.station {
+                    Some(m) => {
+                        IsIconic(self.hwnd as _) == 0
+                            && IsWindowVisible(self.hwnd as _) != 0
+                            && MonitorFromWindow(self.hwnd as _, MONITOR_DEFAULTTONULL) as u64 == m
+                    }
+                    None => GetForegroundWindow() as usize == self.hwnd,
+                }
+            }
     }
     fn emit(&mut self, event: Input) -> Result<(), Error> {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
@@ -392,6 +411,25 @@ impl SeatSink for WindowSink {
                     vk as usize,
                     lp as isize,
                 )
+            }
+            Input::DesktopText(text) => {
+                for code in text.encode_utf16() {
+                    self.post(WM_CHAR, code as usize, 1)?;
+                }
+                Ok(())
+            }
+            Input::DesktopPointer { x, y, buttons } => {
+                let mut r = windows_sys::Win32::Foundation::RECT::default();
+                if unsafe { GetClientRect(self.hwnd as _, &mut r) } == 0 {
+                    return Err(Error::Disconnected);
+                }
+                self.x = window_axis(x, r.right);
+                self.y = window_axis(y, r.bottom);
+                self.emit(Input::Mouse {
+                    dx: 0,
+                    dy: 0,
+                    buttons,
+                })
             }
             Input::Mouse { dx, dy, buttons } => {
                 let mut r = windows_sys::Win32::Foundation::RECT::default();
@@ -415,10 +453,38 @@ impl SeatSink for WindowSink {
                 self.buttons = buttons;
                 Ok(())
             }
+            Input::Wheel(delta) => {
+                use windows_sys::Win32::{Foundation::POINT, Graphics::Gdi::ClientToScreen};
+                let mut p = POINT {
+                    x: self.x,
+                    y: self.y,
+                };
+                if unsafe { ClientToScreen(self.hwnd as _, &mut p) } == 0 {
+                    return Err(Error::Disconnected);
+                }
+                let flags = (self.buttons & 3 | ((self.buttons & 4) << 2)) as usize;
+                self.post(
+                    WM_MOUSEWHEEL,
+                    flags | ((delta as u16 as usize) << 16),
+                    ((p.x & 0xffff) | (p.y << 16)) as isize,
+                )
+            }
             _ => Err(Error::Unsupported),
         }
     }
 }
+fn window_axis(position: u16, size: i32) -> i32 {
+    ((i64::from(position) * i64::from(size.saturating_sub(1).max(0)) + 32767) / 65535) as i32
+}
+
+#[test]
+fn station_touch_stays_in_client_rect() {
+    assert_eq!(window_axis(0, 1920), 0);
+    assert_eq!(window_axis(32768, 1280), 640);
+    assert_eq!(window_axis(65535, 1080), 1079);
+    assert_eq!(window_axis(65535, 0), 0);
+}
+
 /// A pen is bound to the exact extended monitor selected by the local owner.
 /// Creating and destroying the native device on its worker avoids moving a
 /// synthetic pointer handle between the host watchdog and network threads.

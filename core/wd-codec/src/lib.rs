@@ -97,13 +97,21 @@ impl Drop for WorkerProcess {
     }
 }
 impl Encoder {
-    fn start(b: Backend, p: &VideoProfile, chroma: Chroma, input: (u32, u32)) -> io::Result<Self> {
+    fn start(
+        b: Backend,
+        p: &VideoProfile,
+        chroma: Chroma,
+        input: (u32, u32),
+        inter: bool,
+    ) -> io::Result<Self> {
         let mut cmd = ffmpeg();
         if b == Backend::VaApi {
             cmd.args(["-vaapi_device", "/dev/dri/renderD128"]);
         }
         let pix = if chroma == Chroma::Yuv444 {
             "yuv444p"
+        } else if b == Backend::Nvenc {
+            "nv12"
         } else {
             "yuv420p"
         };
@@ -120,6 +128,9 @@ impl Encoder {
                 return Err(io::ErrorKind::Unsupported.into());
             }
             format!("scale={}:{}{flags},format=nv12,hwupload", p.width, p.height)
+        } else if input == (p.width, p.height) && inter && b == Backend::Nvenc {
+            // NVENC accepts BGRA directly. Avoid a full CPU color conversion.
+            "null".into()
         } else {
             format!("scale={}:{}{flags},format={pix}", p.width, p.height)
         };
@@ -145,10 +156,20 @@ impl Encoder {
             "-bf",
             "0",
             "-g",
-            "1",
+            &if inter { p.fps } else { 1 }.to_string(),
             "-threads",
             "2",
         ]);
+        if inter {
+            // Bound bursts at scene changes without adding a lookahead queue.
+            let vbv = (p.max_kbps * 2).div_ceil(p.fps as u32).max(16);
+            cmd.args([
+                "-maxrate",
+                &format!("{}k", p.max_kbps),
+                "-bufsize",
+                &format!("{vbv}k"),
+            ]);
+        }
         match b {
             Backend::Software if p.codec == Codec::Av1 => {
                 cmd.args([
@@ -162,12 +183,18 @@ impl Encoder {
             }
             Backend::Software => {
                 cmd.args(["-preset", "ultrafast", "-tune", "zerolatency"]);
+                if inter {
+                    cmd.args(["-crf", "18"]);
+                }
                 if p.codec == Codec::Hevc {
                     cmd.args(["-x265-params", "log-level=none:pools=none"]);
                 }
             }
             Backend::Nvenc => {
                 cmd.args(["-tune", "ull", "-zerolatency", "1", "-delay", "0"]);
+                if inter {
+                    cmd.args(["-preset", "p1", "-rc", "vbr", "-rc-lookahead", "0"]);
+                }
             }
             Backend::Qsv => {
                 cmd.args(["-async_depth", "1", "-low_delay_brc", "1"]);
@@ -252,6 +279,9 @@ impl Encoder {
 pub struct Ffmpeg {
     backend: Backend,
     profile: VideoProfile,
+    streaming: bool,
+    fallback: bool,
+    slow_frames: u8,
     pub chroma: Chroma,
     worker: Option<Encoder>,
     #[cfg(any(windows, target_os = "linux"))]
@@ -263,11 +293,30 @@ impl Ffmpeg {
         Ok(Self {
             backend,
             profile,
+            streaming: false,
+            fallback: false,
+            slow_frames: 0,
             chroma,
             worker: None,
             #[cfg(any(windows, target_os = "linux"))]
             decoder: None,
         })
+    }
+    /// Only persistent H.264 4:2:0 decoders can consume dependent frames.
+    /// Probes and single-frame consumers keep the independent-frame mode.
+    pub fn stream(
+        backend: Backend,
+        profile: VideoProfile,
+        chroma: Chroma,
+        fallback: bool,
+    ) -> io::Result<Self> {
+        let mut codec = Self::new(backend, profile, chroma)?;
+        codec.streaming = true;
+        codec.fallback = fallback;
+        Ok(codec)
+    }
+    fn inter(&self) -> bool {
+        self.streaming && self.profile.codec == Codec::H264 && self.chroma == Chroma::Yuv420
     }
     pub fn reconfigure(&mut self, profile: VideoProfile) -> io::Result<()> {
         profile.validate()?;
@@ -281,7 +330,39 @@ impl Ffmpeg {
         self.backend
     }
     pub fn request_idr(&mut self) {
-        self.worker = None
+        if !self.streaming || self.inter() {
+            self.worker = None
+        }
+    }
+    // A saturated graphics queue can make even a tiny NVENC frame take
+    // 100 ms. Count only warm frames, never FFmpeg startup or an IDR restart.
+    fn observe_time(&mut self, elapsed: Duration) {
+        if !self.fallback || self.backend == Backend::Software || !self.inter() {
+            return;
+        }
+        let limit = Duration::from_micros((1_500_000 / self.profile.fps as u64).max(25_000));
+        if elapsed > limit {
+            self.slow_frames = self.slow_frames.saturating_add(1);
+        } else {
+            self.slow_frames = 0;
+        }
+    }
+    fn push(&mut self, pix: Pixels) -> io::Result<Vec<u8>> {
+        let input = (pix.width, pix.height);
+        if self.worker.as_ref().is_none_or(|w| w.input != input) {
+            self.worker = Some(Encoder::start(
+                self.backend,
+                &self.profile,
+                self.chroma,
+                input,
+                self.inter(),
+            )?);
+        }
+        self.worker
+            .as_mut()
+            .ok_or_else(err)?
+            .push(pix)
+            .inspect_err(|_| self.worker = None)
     }
     #[cfg(any(windows, target_os = "linux"))]
     fn h264(&mut self, bytes: &[u8]) -> io::Result<Pixels> {
@@ -383,6 +464,36 @@ impl Ffmpeg {
         Ok(pixels)
     }
 }
+// A 2:1 desktop reduction (1440p to 720p, 4K to 1080p) needs only
+// one quarter of the pipe bandwidth. Average each 2x2 BGRA block with
+// independent 16-bit lanes so adjacent color components cannot carry.
+#[cfg(any(windows, target_os = "linux"))]
+fn half_size(pix: Pixels) -> Pixels {
+    let width = pix.width / 2;
+    let height = pix.height / 2;
+    let row = width as usize * 8;
+    let mut bgra = Vec::with_capacity(row * height as usize / 2);
+    for pair in pix.bgra.chunks_exact(row * 2) {
+        let (top, bottom) = pair.split_at(row);
+        for (&a, &b) in top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0) {
+            let a = u64::from_le_bytes(a);
+            let b = u64::from_le_bytes(b);
+            let average = |a: u64, b: u64| {
+                let mask = 0x00ff_00ff_00ff_00ff;
+                let sum = (a & mask) + (b & mask);
+                ((sum + (sum >> 32) + 0x0002_0002) >> 2) as u32 & 0x00ff_00ff
+            };
+            let pixel = average(a, b) | (average(a >> 8, b >> 8) << 8);
+            bgra.extend_from_slice(&pixel.to_le_bytes());
+        }
+    }
+    Pixels {
+        width,
+        height,
+        bgra,
+    }
+}
+
 impl VideoCodec for Ffmpeg {
     type Surface = Pixels;
     type Error = io::Error;
@@ -409,24 +520,42 @@ impl VideoCodec for Ffmpeg {
         if !pix.valid() {
             return Err(err());
         }
-        let input = (pix.width, pix.height);
-        if self.worker.as_ref().is_none_or(|w| w.input != input) {
-            self.worker = Some(Encoder::start(
-                self.backend,
-                &self.profile,
-                self.chroma,
-                input,
-            )?)
+        #[cfg(any(windows, target_os = "linux"))]
+        let pix = if self.inter()
+            && pix.width == self.profile.width * 2
+            && pix.height == self.profile.height * 2
+        {
+            half_size(pix)
+        } else {
+            pix
+        };
+        if self.slow_frames >= 3 {
+            self.worker = None;
+            self.backend = Backend::Software;
+            self.slow_frames = 0;
         }
-        let data = self
+        // Probe with the real input, once. A synthetic warm-up would start a
+        // second process and could become a reference frame the peer never saw.
+        let cold = self
             .worker
-            .as_mut()
-            .ok_or_else(err)?
-            .push(pix)
-            .inspect_err(|_| self.worker = None)?;
+            .as_ref()
+            .is_none_or(|w| w.input != (pix.width, pix.height));
+        let retry =
+            (cold && self.fallback && self.backend != Backend::Software).then(|| pix.clone());
+        let started = std::time::Instant::now();
+        let data = match (self.push(pix), retry) {
+            (Err(_), Some(backup)) => {
+                self.backend = Backend::Software;
+                self.push(backup)?
+            }
+            (other, _) => other?,
+        };
+        if !cold {
+            self.observe_time(started.elapsed());
+        }
         Ok(AccessUnit {
             sequence: frame.sequence,
-            keyframe: true,
+            keyframe: !self.inter() || h264_idr(&data),
             data,
         })
     }
@@ -441,8 +570,25 @@ impl VideoCodec for Ffmpeg {
             }
             self.decoder = None;
         }
+        if !unit.keyframe {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         self.decode_with(unit.data, None)
     }
+}
+// Annex B start codes have three or four bytes. Stop at the first coded
+// slice, skipping parameter sets, SEI and delimiters.
+fn h264_idr(data: &[u8]) -> bool {
+    for nal in data.windows(4) {
+        if nal[..3] == [0, 0, 1] {
+            match nal[3] & 0x1f {
+                5 => return true,
+                1..=4 => return false,
+                _ => {}
+            }
+        }
+    }
+    false
 }
 impl Ffmpeg {
     fn sample(&mut self) -> io::Result<Vec<u8>> {
@@ -491,6 +637,73 @@ pub fn probe(b: Backend) -> (bool, bool) {
         test.is_ok_and(|bytes| f.decode_with(bytes, hw).is_ok()),
     )
 }
+#[test]
+#[cfg(any(windows, target_os = "linux"))]
+fn downsample_preserves_channels_and_rounds_once() {
+    let input = Pixels {
+        width: 4,
+        height: 2,
+        bgra: vec![
+            255, 0, 0, 255, 0, 255, 0, 255, 1, 2, 3, 4, 1, 2, 3, 4, 0, 0, 255, 255, 255, 255, 0,
+            255, 1, 2, 3, 4, 1, 2, 3, 4,
+        ],
+    };
+    let out = half_size(input);
+    assert!(out.valid());
+    assert_eq!(out.bgra, [128, 128, 64, 255, 1, 2, 3, 4]);
+}
+
+#[test]
+#[cfg(any(windows, target_os = "linux"))]
+fn streaming_h264_decodes_across_idr_and_overload() {
+    if Command::new("ffmpeg").arg("-version").output().is_err() {
+        return;
+    }
+    let profile = VideoProfile {
+        width: 128,
+        height: 128,
+        fps: 60,
+        max_kbps: 1500,
+        adaptive: true,
+        codec: Codec::H264,
+    };
+    let mut enc = Ffmpeg::stream(Backend::Nvenc, profile.clone(), Chroma::Yuv420, true).unwrap();
+    let mut dec = Ffmpeg::new(Backend::Software, profile.clone(), Chroma::Yuv420).unwrap();
+    let slow = Duration::from_millis(100);
+    enc.observe_time(slow);
+    enc.observe_time(slow);
+    enc.observe_time(Duration::from_millis(3));
+    assert_eq!(enc.slow_frames, 0);
+    let mut fixed = Ffmpeg::stream(Backend::Nvenc, profile, Chroma::Yuv420, false).unwrap();
+    for _ in 0..3 {
+        enc.observe_time(slow);
+        fixed.observe_time(slow);
+    }
+    assert_eq!(fixed.slow_frames, 0);
+    assert_eq!(enc.slow_frames, 3);
+    for sequence in 0..6 {
+        if sequence == 3 {
+            enc.request_idr();
+        }
+        let now = std::time::Instant::now();
+        let unit = enc
+            .encode(Frame {
+                sequence,
+                start: now,
+                ready: now,
+                surface: Pixels {
+                    width: 128,
+                    height: 128,
+                    bgra: vec![127; 128 * 128 * 4],
+                },
+            })
+            .unwrap();
+        assert_eq!(enc.active_backend(), Backend::Software);
+        assert_eq!(unit.keyframe, sequence % 3 == 0);
+        assert!(dec.decode(unit).unwrap().bgra[0].abs_diff(127) < 6);
+    }
+}
+
 #[test]
 fn software_loopback() {
     if Command::new("ffmpeg").arg("-version").output().is_err() {

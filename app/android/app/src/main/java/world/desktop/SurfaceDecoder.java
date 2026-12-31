@@ -19,6 +19,7 @@ public final class SurfaceDecoder implements AutoCloseable {
     private final Runnable poll = this::drain;
     private String session;
     private boolean closed;
+    private boolean needKeyframe;
     public boolean hardware() { return decoder.getCodecInfo().isHardwareAccelerated(); }
     private long drainUntil;
     private long lastPts;
@@ -75,10 +76,15 @@ public final class SurfaceDecoder implements AutoCloseable {
 
     public synchronized boolean push(byte[] unit, long frame, boolean keyframe) {
         if (closed || session == null) return false;
+        if (needKeyframe && !keyframe) return true;
         int slot = decoder.dequeueInputBuffer(2000);
-        // A transiently busy decoder should drop a frame, not end the session.
-        // The current wire format always supplies independent access units.
-        if (slot < 0) return true;
+        if (slot < 0) {
+            // The missed unit may be a reference. Ignore dependent frames
+            // already in flight and restart on the next IDR.
+            needKeyframe = true;
+            requestIdr.run();
+            return true;
+        }
         ByteBuffer b = decoder.getInputBuffer(slot);
         long pts = Math.max(lastPts + 1, System.nanoTime() / 1000);
         lastPts = pts;
@@ -92,6 +98,7 @@ public final class SurfaceDecoder implements AutoCloseable {
         long queued = System.nanoTime();
         decoder.queueInputBuffer(slot, 0, unit.length, pts,
                 keyframe ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0);
+        needKeyframe = false;
         if (samples.size() >= 64) samples.remove(samples.keySet().iterator().next());
         samples.put(pts, new Sample(frame, queued));
         drainUntil = queued + 250_000_000L;
@@ -123,7 +130,7 @@ public final class SurfaceDecoder implements AutoCloseable {
         if (System.nanoTime() < drainUntil) {
             for (Sample sample : samples.values()) {
                 if (sample.ready == 0) {
-                    output.postDelayed(poll, 2);
+                    output.postDelayed(poll, 1);
                     break;
                 }
             }
@@ -136,6 +143,7 @@ public final class SurfaceDecoder implements AutoCloseable {
         samples.clear();
         decoder.setOutputSurface(surface);
         decoder.flush();
+        needKeyframe = true;
         requestIdr.run();
     }
 

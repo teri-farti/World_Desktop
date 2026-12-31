@@ -103,7 +103,8 @@ impl Playout {
             if s > prev
                 && (s - prev > 64
                     || now.saturating_sub(arrival) > 200_000
-                    || (self.queue.is_empty()
+                    || (self.profile.channels == 1
+                        && self.queue.is_empty()
                         && self.missing >= 3
                         && self.next.is_some_and(|n| s < n)
                         && now.saturating_sub(arrival) > us * 3))
@@ -125,7 +126,20 @@ impl Playout {
         }
         if self.next.is_some_and(|n| s < n) {
             self.metrics.late += 1;
-            return;
+            // A dry speaker queue advances on concealment, even if a TCP
+            // burst is still in transit. Resume on the first *new* packet
+            // instead of discarding a whole run one deadline behind. Keep
+            // the device clock running. Never replay reordered or duplicate
+            // packets, or rewind the microphone's FEC sequence.
+            if self.profile.channels == 1
+                || self.missing == 0
+                || !self.queue.is_empty()
+                || !self.latest.is_some_and(|(prev, _, _)| s > prev)
+            {
+                return;
+            }
+            self.next = Some(s);
+            self.fade = true;
         }
         if self.latest.is_none() {
             self.due = now + self.metrics.target_us as u64
@@ -246,6 +260,69 @@ mod tests {
         b.pull(41000, Some(30000), 0);
         assert!(b.metrics.buffer_us <= 50000);
     }
+    #[test]
+    fn speaker_recovers_from_a_late_tcp_burst_without_replaying_old_packets() {
+        let p = AudioProfile::default();
+        let mut e = crate::Encoder::new(&p).unwrap();
+        let mut b = Playout::new(p).unwrap();
+        let mut packet = |seq| Packet {
+            seq,
+            pts_us: seq * 5000,
+            opus: e.encode(&[0.1; 480]).unwrap(),
+        };
+        b.push(packet(0), 0);
+        b.push(packet(1), 5000);
+        for t in [10_000, 15_100, 20_200, 25_300] {
+            assert!(b.pull(t, None, 0).is_some());
+        }
+        assert_eq!(b.metrics.lost, 2);
+        b.push(packet(1), 26_000);
+        assert!(b.queue.is_empty());
+        for seq in 2..6 {
+            b.push(packet(seq), 26_000);
+        }
+        for t in [30_400, 35_500, 40_600, 45_700] {
+            assert!(b.pull(t, None, 0).is_some());
+        }
+        assert_eq!(b.metrics.lost, 2);
+        assert_eq!(b.next, Some(6));
+    }
+
+    #[test]
+    fn minute_of_batched_stereo_recovers_from_periodic_tcp_delays() {
+        let p = AudioProfile::default();
+        let mut e = crate::Encoder::new(&p).unwrap();
+        let opus = e.encode(&[0.1; 480]).unwrap();
+        let mut b = Playout::new(p).unwrap();
+        // Ten-millisecond audio callbacks. Once every 100 ms hold all
+        // packets for 25 ms, then deliver them in order at the same tick.
+        let mut seq = 0;
+        for ms in 0..60_000 {
+            let now = ms * 1000;
+            if !(50..75).contains(&(ms % 100)) {
+                while (seq / 2) * 10_000 <= now {
+                    b.push(
+                        Packet {
+                            seq,
+                            pts_us: seq * 5000,
+                            opus: opus.clone(),
+                        },
+                        now,
+                    );
+                    seq += 1;
+                }
+            }
+            if let Some(pcm) = b.pull(now, None, 0) {
+                assert!(pcm.iter().all(|v| v.is_finite()));
+            }
+        }
+        let metrics = b.metrics();
+        println!("60s stereo: {metrics:?}");
+        assert!(metrics.played > 11_950);
+        assert!(metrics.lost < 12);
+        assert!(metrics.buffer_us <= 50_000);
+    }
+
     #[test]
     fn voice_uses_lookahead_and_plays_the_following_packet_once() {
         let p = AudioProfile {

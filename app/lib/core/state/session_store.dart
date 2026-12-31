@@ -11,18 +11,23 @@ import '../ffi/generated/api.dart' as api;
 import '../../features/session/session.dart';
 import 'permissions.dart';
 import 'pairing.dart';
+import 'station_bridge.dart';
 import 'preferences.dart';
 import 'startup.dart';
 import 'layout.dart';
 
 class Seat {
-  Seat(this.display, this.id, this.name);
+  Seat(this.display, this.id, this.name, {this.number, this.application});
+  final int? number;
+  final Source? application;
   final BigInt display;
   final String? id;
   final String name;
-  Source get source => id == null
-      ? Source('VirtualDisplay', display.toInt(), name)
-      : Source('Workspace', unhex(id!), name);
+  Source get source =>
+      application ??
+      (id == null
+          ? Source('VirtualDisplay', display.toInt(), name)
+          : Source('Workspace', unhex(id!), name));
 }
 
 class Ticket {
@@ -247,6 +252,19 @@ class Desktop extends Cubit<int> {
   final autoAccept = <String>{};
   final reopen = <String, ({String peer, String address, String link})>{};
   final listeners = <String, Json>{};
+  final bridges = <int, StationBridge>{};
+  final stationLinks =
+      <String, ({int number, Future<void> Function() release})>{};
+
+  Future<void> _releaseStations() async {
+    final activeBridges = bridges.values.toList();
+    bridges.clear();
+    await Future.wait(activeBridges.map((b) => b.close()));
+    final links = stationLinks.values.toList();
+    stationLinks.clear();
+    await Future.wait(links.map((link) => run(link.release)));
+  }
+
   List<Connection> incoming = [];
   final streams = <String, Live>{};
   final _anchors = <String, Json>{};
@@ -490,7 +508,11 @@ class Desktop extends Cubit<int> {
     update();
   }
 
-  List<Source> get sources => [for (final s in seats) s.source, ...targets];
+  List<Source> get sources => [
+    for (final s in seats)
+      if (s.application == null || s.source.kind == 'Game') s.source,
+    ...targets,
+  ];
   String label(Json t) =>
       sources.where((s) => s.key == jsonEncode(t)).firstOrNull?.name ??
       '${t.keys.first} • ${t.values.first is List ? shortId(hex(t.values.first)) : t.values.first}';
@@ -603,6 +625,8 @@ class Desktop extends Cubit<int> {
     if (e['listener_done'] != null) {
       final key = e['listener_done'];
       listeners.remove(key);
+      final station = stationLinks.remove(key);
+      if (station != null) await run(station.release);
 
       final next = reopen.remove(key);
       update();
@@ -737,6 +761,7 @@ class Desktop extends Cubit<int> {
     reopen.clear();
     autoAccept.clear();
     await api.stopAll();
+    await _releaseStations();
     pin = '';
     listeners.clear();
     pinTarget = null;
@@ -745,7 +770,7 @@ class Desktop extends Cubit<int> {
     update();
   }
 
-  Future<void> connect() async {
+  Future<void> connect({bool rememberAddress = true}) async {
     if (busy) return;
     busy = true;
     update();
@@ -764,7 +789,8 @@ class Desktop extends Cubit<int> {
         secret = hex(base64Url.decode('$secret='));
       final endpoint = address.trim();
       final peer = remote.trim();
-      final remember = method == 'paired' && transport == 'tcp';
+      final remember =
+          rememberAddress && method == 'paired' && transport == 'tcp';
       if (endpoint.isEmpty || endpoint.startsWith('0.0.0.0:')) {
         throw 'Введите IP компьютера и порт. Для доступа через Tailscale используйте адрес ПК 100.x.x.x:7777.';
       }
@@ -831,6 +857,11 @@ class Desktop extends Cubit<int> {
       t.dispose();
     }
     if (identity != null) await api.stopAll();
+    await _releaseStations();
+    for (final seat in seats) {
+      if (seat.display != BigInt.zero)
+        await run(() => api.destroyDisplay(id: seat.display));
+    }
     await messages.close();
     await reviews.close();
     await transfers.close();

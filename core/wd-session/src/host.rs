@@ -280,6 +280,25 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
         self.start(s)?;
         Ok(id)
     }
+    /// Local one-shot approval for this authenticated socket only. Keep the
+    /// paired grant independent, even when it points at a different screen.
+    pub fn accept_station(&mut self, keys: &Keys, scope: Scope) -> Result<SessionId, Error> {
+        if self.links.values().any(|l| l.session.client == keys.peer()) {
+            return Err(Unavailable);
+        }
+        let id = SessionId(random());
+        self.pending = Some((id, keys.fingerprint(), None, None));
+        self.start(Session {
+            id,
+            host: self.id,
+            client: keys.peer(),
+            tier: Tier::OwnDevice,
+            scope,
+            expires_unix_ms: None,
+            slot: None,
+        })?;
+        Ok(id)
+    }
     pub fn indicators(&self) -> Vec<Indicator> {
         self.links
             .values()

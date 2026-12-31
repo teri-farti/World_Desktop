@@ -105,6 +105,25 @@ Future<String> listenOnce({
   video: video,
 );
 
+/// A local approval, for one peer and target, with no persistent listener.
+Future<String> listenStation({
+  required String address,
+  required String expectedDevice,
+  required String video,
+  required String target,
+  required bool keyboardMouse,
+  required bool gamepad,
+  required bool audio,
+}) => RustLib.instance.api.crateApiListenStation(
+  address: address,
+  expectedDevice: expectedDevice,
+  video: video,
+  target: target,
+  keyboardMouse: keyboardMouse,
+  gamepad: gamepad,
+  audio: audio,
+);
+
 Future<String> connect({
   required String address,
   String? certificate,
@@ -215,6 +234,12 @@ Future<void> launchApp({required String seatId, required String path}) =>
 
 Future<void> moveWindow({required BigInt from, required BigInt to}) =>
     RustLib.instance.api.crateApiMoveWindow(from: from, to: to);
+
+Future<void> placeWindow({required BigInt displayId, required BigInt window}) =>
+    RustLib.instance.api.crateApiPlaceWindow(
+      displayId: displayId,
+      window: window,
+    );
 
 Future<void> restoreWindow() => RustLib.instance.api.crateApiRestoreWindow();
 

@@ -34,6 +34,42 @@ impl Capture for Surface {
     fn stop(&mut self) {}
 }
 
+#[test]
+fn two_phones_keep_separate_controls_and_audio() {
+    let b = Identity::generate();
+    let dir = tempfile::tempdir().unwrap();
+    let log = wd_audit::Journal::open(dir.path().join("audit"), Store::default()).unwrap();
+    let mut host = Host::new(b.id, HostPin::new(b"123456").unwrap(), Pads::default(), log);
+    let mut trust = Trust(Store::default());
+    let [first, second] = [2, 3].map(|window| {
+        let a = Identity::generate();
+        trust.approve(a.id, None, a.public()).unwrap();
+        let mut x = Exchange::new(a.id, b.id, true).unwrap();
+        let mut y = Exchange::new(b.id, a.id, false).unwrap();
+        y.read(&x.write().unwrap()).unwrap();
+        x.read(&y.write().unwrap()).unwrap();
+        let (_, proof) = x.prove(&a).unwrap();
+        let keys = y.prove(&b).unwrap().0.verify(&proof).unwrap().finish(&trust).unwrap();
+        let id = host.accept_station(&keys, Scope {
+            target: Target::Game(window),
+            permissions: Permissions {
+                keyboard: true, mouse: true, audio: true, gamepad: true,
+                ..Default::default()
+            }
+        }).unwrap();
+        host.control(id, true).unwrap();
+        host.set_audio(id, true, false).unwrap();
+        id
+    });
+    assert!(host.indicators().iter().all(|i| i.controlling));
+    assert_ne!(host.current(first).unwrap().slot, host.current(second).unwrap().slot);
+    host.terminate(first);
+    assert!(host.indicators()[0].controlling);
+    assert!(host.audio_state(second).unwrap().listening);
+    assert_eq!(host.current(second).unwrap().scope.target, Target::Game(3));
+    host.terminate(second);
+}
+
 #[tokio::test]
 async fn paired_and_pin_over_loopback() {
     let (a, b) = (Identity::generate(), Identity::generate());
@@ -110,9 +146,23 @@ async fn paired_and_pin_over_loopback() {
         Tier::CloseFriend,
         scope.clone(),
     );
+    let station = Scope {
+        target: Target::Game(99),
+        permissions: Permissions {
+            keyboard: true,
+            audio: true,
+            ..Default::default()
+        },
+    };
+    let temporary = host.accept_station(&server.keys, station.clone()).unwrap();
+    assert_eq!(host.current(temporary).unwrap().scope, station);
+    assert!(!host.indicators()[0].controlling);
+    assert!(host.accept_station(&server.keys, station).is_err());
+    host.terminate(temporary);
     let id = host
         .accept(&server.keys, addr.ip(), Credential::Paired)
         .unwrap();
+    assert_eq!(host.current(id).unwrap().tier, Tier::CloseFriend);
     assert_eq!(host.current(id).unwrap().scope, scope);
     host.remove(a.id);
     assert!(host.current(id).is_err());

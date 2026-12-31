@@ -245,6 +245,40 @@ pub fn listen_once(
         None,
     )
 }
+/// A local approval, for one peer and target, with no persistent listener.
+pub fn listen_station(
+    address: String,
+    expected_device: String,
+    video: String,
+    target: String,
+    keyboard_mouse: bool,
+    gamepad: bool,
+    audio: bool,
+) -> Result<String, String> {
+    let target: Target = serde_json::from_str(&target).map_err(error)?;
+    let permissions = Permissions {
+        keyboard: keyboard_mouse && !matches!(target, Target::VirtualDisplay(_)),
+        mouse: keyboard_mouse && !matches!(target, Target::VirtualDisplay(_)),
+        gamepad: gamepad && !matches!(target, Target::Workspace(_)),
+        transfer_window: matches!(target, Target::VirtualDisplay(_)),
+        request_control: keyboard_mouse || gamepad,
+        audio,
+        ..Default::default()
+    };
+    let mut config = StreamConfig::from_json(&video)?;
+    config.grace = Duration::ZERO;
+    config.station = Some(Scope {
+        target,
+        permissions,
+    });
+    listen(
+        address,
+        "tcp".into(),
+        DeviceId(bytes(&expected_device)?),
+        config,
+        None,
+    )
+}
 pub fn connect(
     address: String,
     certificate: Option<String>,
@@ -385,6 +419,15 @@ pub fn launch_app(seat_id: String, path: String) -> Result<(), String> {
 }
 pub fn move_window(from: u64, to: u64) -> Result<(), String> {
     transfer(from, to, false)
+}
+pub fn place_window(display_id: u64, window: u64) -> Result<(), String> {
+    #[cfg(windows)]
+    return place(display_id, window);
+    #[cfg(not(windows))]
+    {
+        let _ = (display_id, window);
+        Err("Windows required".into())
+    }
 }
 pub fn restore_window() -> Result<(), String> {
     transfer(0, 0, true)

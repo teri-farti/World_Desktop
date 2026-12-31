@@ -77,7 +77,17 @@ Future<List<String>> ethernetAddresses() async {
 // Public cards only. The temporary socket cannot grant access, send input or
 // alter trust. The two users compare fingerprints before pinning either key.
 class PairCode {
-  const PairCode(this.ip, this.port, this.token, this.id, this.key, this.mac);
+  const PairCode(
+    this.ip,
+    this.port,
+    this.token,
+    this.id,
+    this.key,
+    this.mac, {
+    this.station,
+  });
+  final int? station;
+  bool get usb => station != null && ip == '127.0.0.1';
   final String ip, token, id, key;
   final int port;
   final String? mac;
@@ -91,6 +101,7 @@ class PairCode {
       'token': token,
       'id': id,
       'key': key,
+      if (station != null) 'station': '$station',
       if (mac != null) 'mac': mac!,
     },
   ).toString();
@@ -108,11 +119,16 @@ class PairCode {
     final address = InternetAddress.tryParse(q['ip'] ?? '');
     final port = int.tryParse(q['port'] ?? '');
     final token = q['token'] ?? '';
+    final station = int.tryParse(q['station'] ?? '');
+    if (q.containsKey('station') && station != 2 && station != 3) throw bad;
     if (address == null ||
-        !(lanIp(address) || tailIp(address)) ||
+        !(lanIp(address) ||
+            tailIp(address) ||
+            (station != null && address.address == '127.0.0.1')) ||
         port == null ||
-        port < 7777 ||
-        port > 7778 ||
+        (station == null
+            ? port < 7777 || port > 7778
+            : port != 7777 + station) ||
         !RegExp(r'^[0-9a-f]{32}$').hasMatch(token))
       throw bad;
     final card = readDevice(deviceCard(q['id'] ?? '', q['key'] ?? ''));
@@ -123,12 +139,15 @@ class PairCode {
       card.id,
       card.key!,
       normalizeMac(q['mac']),
+      station: station,
     );
   }
 
   Future<void> sendCard(String clientId, String publicKey) async {
     final address = InternetAddress(ip);
-    final hint = tailIp(address)
+    final hint = usb
+        ? 'Проверьте кабель и разрешение отладки USB на выбранном телефоне.'
+        : tailIp(address)
         ? 'Проверьте связь в Tailscale. Если вы дома, выберите Ethernet или Wi-Fi на ПК и создайте новый код.'
         : 'Подключите телефон к Wi-Fi того же роутера. Для подключения из другой сети создайте код на ПК с адресом Tailscale.';
     final Socket socket;
@@ -186,8 +205,9 @@ class PairReceiver {
     int port,
     String id,
     String publicKey,
-    String? mac,
-  ) async {
+    String? mac, {
+    int? station,
+  }) async {
     final rng = Random.secure();
     final token = hex(List.generate(16, (_) => rng.nextInt(256)));
     final server = await ServerSocket.bind(
@@ -197,7 +217,7 @@ class PairReceiver {
     );
     final receiver = PairReceiver._(
       server,
-      PairCode(ip, server.port, token, id, publicKey, mac),
+      PairCode(ip, server.port, token, id, publicKey, mac, station: station),
     );
     receiver._timer = Timer(const Duration(minutes: 5), receiver.close);
     server.listen(receiver._receive, onError: (Object _) => receiver.close());

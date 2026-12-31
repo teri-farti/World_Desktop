@@ -141,7 +141,7 @@ class _TabletState extends State<TabletMode> {
             child: const Text('Перейти к подключению'),
           )
         else
-          for (final s in a.seats.where((s) => s.id == null))
+          for (final s in a.seats.where((s) => s.source.virtual))
             OutlinedButton(
               onPressed: () => a.run(() async {
                 await api.configureTablet(

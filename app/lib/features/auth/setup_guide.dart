@@ -68,7 +68,20 @@ class SetupEntry extends StatelessWidget {
     return Panel([
       Row(
         children: [
-          Icon(Icons.devices_rounded, size: 30, color: colors(context).primary),
+          if (!Platform.isAndroid &&
+              shortcuts &&
+              MediaQuery.sizeOf(context).width < 520)
+            IconButton(
+              tooltip: 'Телефон как монитор',
+              icon: const Icon(Icons.add_to_queue),
+              onPressed: app.connected ? () => app.go(3) : null,
+            )
+          else
+            Icon(
+              Icons.devices_rounded,
+              size: 30,
+              color: colors(context).primary,
+            ),
           space,
           Expanded(
             child: title(
@@ -90,6 +103,14 @@ class SetupEntry extends StatelessWidget {
       gap,
       chips([
         if (Platform.isAndroid) ScanContact(app, 'OwnDevice'),
+        if (!Platform.isAndroid &&
+            shortcuts &&
+            MediaQuery.sizeOf(context).width >= 520)
+          OutlinedButton.icon(
+            icon: const Icon(Icons.add_to_queue),
+            label: const Text('Телефон как монитор'),
+            onPressed: app.connected ? () => app.go(3) : null,
+          ),
         FilledButton.icon(
           icon: const Icon(Icons.add_link),
           label: Text(
@@ -435,6 +456,11 @@ class _SetupGuideState extends State<SetupGuide> {
     final target = PairCode.parse(input.text);
     if (!await pin(target.id, target.key)) return;
     await target.sendCard(app.id, app.identity!['public_key']);
+    if (target.station != null) {
+      code = target;
+      move(_Stage.connect);
+      return;
+    }
     await remember(target.id);
     app.endpoints[target.id] = target.endpoint;
     if (target.mac != null) app.mac[target.id] = target.mac!;
@@ -699,9 +725,15 @@ class _SetupGuideState extends State<SetupGuide> {
         ];
       case _Stage.connect:
         return [
-          title('Подтвердите запрос на ПК'),
-          const Text(
-            'На ПК выберите экран, включите управление и сверьте отпечаток этого устройства.',
+          title(
+            code!.station == null
+                ? 'Подтвердите запрос на ПК'
+                : 'Место ${code!.station}  •  ${code!.usb ? "USB" : "Сеть"}',
+          ),
+          Text(
+            code!.station == null
+                ? 'На ПК выберите экран, включите управление и сверьте отпечаток этого устройства.'
+                : 'Сверьте отпечаток телефона на ПК. После входа владелец может выдать управление в карточке места.',
           ),
           gap,
           fingerprint(),
@@ -712,7 +744,9 @@ class _SetupGuideState extends State<SetupGuide> {
           gap,
           action('Подключиться', Icons.play_arrow_rounded, () async {
             app.selectPeer(code!.id);
-            await app.connect();
+            app.address = code!.endpoint;
+            if (code!.usb) app.transport = 'usb';
+            await app.connect(rememberAddress: code!.station == null);
             if (mounted) Navigator.pop(context);
           }),
         ];

@@ -16,6 +16,9 @@ use wd_session::{Credential, Host, Message, Peer, SessionManager};
 use zeroize::Zeroizing;
 #[path = "sound.rs"]
 pub mod sound;
+#[cfg(any(windows, target_os = "linux"))]
+#[path = "video.rs"]
+mod video;
 pub type ResultOf<T> = Result<T, String>;
 pub fn error(e: impl std::fmt::Debug) -> String {
     format!("{e:?}")
@@ -252,6 +255,8 @@ fn take_marks(id: SessionId) -> ResultOf<Vec<Spectator>> {
 }
 #[derive(Clone)]
 pub struct StreamConfig {
+    // Set only by listen_station, never parsed from saved video preferences.
+    pub station: Option<Scope>,
     pub grace: Duration,
     pub profile: VideoProfile,
     pub backend: wd_codec::Backend,
@@ -290,6 +295,7 @@ impl StreamConfig {
         let profile: VideoProfile = serde_json::from_value(value.clone()).map_err(error)?;
         profile.validate().map_err(error)?;
         Ok(Self {
+            station: None,
             profile,
             grace: Duration::from_secs(value["grace"].as_u64().unwrap_or(15).min(300)),
             backend,
@@ -450,6 +456,17 @@ impl Incoming<'_> {
             {
                 return Err("Pin changed".into());
             }
+            if let Some(scope) = config.station.clone() {
+                if self.access.is_some()
+                    || !matches!(msg, Message::Paired)
+                    || !trust.contact(expected).map_err(error)?.is_some_and(|c| {
+                        c.tier == Tier::OwnDevice && c.fingerprint == peer.keys.fingerprint()
+                    })
+                {
+                    return Err("Paired owner required".into());
+                }
+                return h.accept_station(&peer.keys, scope).map_err(error);
+            }
             if let Some(scope) = grant {
                 h.allow(expected, peer.keys.fingerprint(), Tier::OwnDevice, scope);
             }
@@ -493,7 +510,7 @@ impl Incoming<'_> {
         }
         .await;
         let _ = host(|h| {
-            if result.is_err() {
+            if result.is_err() && !grace.is_zero() {
                 h.lost(id, grace)
             } else {
                 h.terminate(id)
@@ -515,7 +532,6 @@ fn capture(
 ) -> ResultOf<wd_session::Pipeline<wd_capture::Desktop>> {
     let profile = config.profile.clone();
     use wd_capture::Capture;
-    use wd_codec::{Backend, Ffmpeg, VideoCodec};
     #[cfg(windows)]
     let mut source = wd_capture::Desktop::default();
     #[cfg(target_os = "linux")]
@@ -551,44 +567,18 @@ fn capture(
     } else {
         source.start(target).map_err(error)?;
     }
-    let mut codec =
-        Ffmpeg::new(Backend::Software, profile.clone(), config.chroma).map_err(error)?;
-    codec
-        .configure(config.backend, profile.clone(), config.fallback)
-        .map_err(error)?;
+    let codec = wd_codec::Ffmpeg::stream(
+        config.backend,
+        profile.clone(),
+        config.chroma,
+        config.fallback,
+    )
+    .map_err(error)?;
     Ok(wd_session::Pipeline {
         source,
         codec,
         abr: wd_net::Abr::new(profile).map_err(error)?,
     })
-}
-// Keep reading input while the FPS limiter holds the next video request.
-// Mux receives complete records. Only race the first record against the timer,
-// never interrupt an upload after its Begin record has been consumed.
-#[cfg(any(windows, target_os = "linux"))]
-async fn next_request(
-    peer: &mut Peer<wd_net::Mux>,
-    pending: &mut u8,
-    due: Instant,
-) -> ResultOf<Message> {
-    loop {
-        tokio::select! {
-            biased;
-            _ = tokio::time::sleep_until(due.into()), if *pending > 0 => {
-                *pending -= 1;
-                return Ok(Message::NextFrame);
-            }
-            message = peer.read() => match message.map_err(error)? {
-                Message::NextFrame | Message::RequestIdr => {
-                    if *pending >= 3 {
-                        return Err("Too many frame requests".into());
-                    }
-                    *pending += 1;
-                }
-                other => return Ok(other),
-            }
-        }
-    }
 }
 
 async fn serve(
@@ -629,7 +619,11 @@ async fn serve(
     let mut observed = None;
     #[cfg(windows)]
     if let Target::Window(hwnd) | Target::Game(hwnd) = target {
-        let sink = wd_input::WindowSink::open(hwnd).map_err(error)?;
+        let mut sink = wd_input::WindowSink::open(hwnd).map_err(error)?;
+        if config.station.is_some() && matches!(target, Target::Game(_)) {
+            let (monitor, pid) = seats::station_window(hwnd)?;
+            sink.bind_station(monitor, pid).map_err(error)?;
+        }
         let title = sink.title().map_err(error)?;
         observed = Some((
             wd_input::WindowSink::open(hwnd).map_err(error)?,
@@ -746,13 +740,9 @@ async fn serve(
     .await
     .map_err(error)?;
     #[cfg(any(windows, target_os = "linux"))]
-    let mut pipeline: Option<wd_session::Pipeline<wd_capture::Desktop>> = None;
+    let mut video = video::Requests::default();
     let origin = Instant::now();
     let _audio = sound::serve(id, audio, target.clone(), origin)?;
-    #[cfg(any(windows, target_os = "linux"))]
-    let mut next_frame = Instant::now();
-    #[cfg(any(windows, target_os = "linux"))]
-    let mut pending = 0;
     #[cfg(target_os = "android")]
     let _ = (
         &config.profile,
@@ -765,20 +755,72 @@ async fn serve(
     loop {
         let next = tokio::time::timeout(Duration::from_secs(15), async {
             #[cfg(any(windows, target_os = "linux"))]
-            let first = next_request(peer, &mut pending, next_frame).await?;
+            let first = match video.next(peer).await? {
+                video::Event::Command(msg) => msg,
+                frame => return Ok(frame),
+            };
             #[cfg(not(any(windows, target_os = "linux")))]
             let first = peer.read().await.map_err(error)?;
-            peer.finish_upload(first, |u| {
-                host(|h| h.permit_upload(id, u).map_err(error)).is_ok()
-            })
-            .await
-            .map_err(error)
+            let msg = peer
+                .finish_upload(first, |u| {
+                    host(|h| h.permit_upload(id, u).map_err(error)).is_ok()
+                })
+                .await
+                .map_err(error)?;
+            #[cfg(any(windows, target_os = "linux"))]
+            let msg = video::Event::Command(msg);
+            Ok::<_, String>(msg)
         })
         .await
         .map_err(error)??;
         if host(|h| h.current(id).map(|_| ()).map_err(error)).is_err() {
             return Ok(());
         }
+        #[cfg(any(windows, target_os = "linux"))]
+        let next = match next {
+            video::Event::Command(msg) => msg,
+            video::Event::Video(encoded) => {
+                let (controlling, slot) = host(|h| {
+                    h.current(id).map_err(error)?;
+                    h.indicators()
+                        .into_iter()
+                        .find(|l| l.session.id == id)
+                        .map(|l| (l.controlling, l.session.slot))
+                        .ok_or_else(|| "Disconnected".into())
+                })?;
+                let marks = take_marks(id)?;
+                #[cfg(windows)]
+                let marks = {
+                    let mut marks = marks;
+                    if let Some((x, y)) = cursor_monitor.and_then(wd_input::DesktopSink::cursor) {
+                        // Zero TTL is reserved for host pointer position. Host::observe
+                        // rejects zero TTL from participants. Keep the v1.4 wire format.
+                        marks.push(Spectator::Mark { x, y, ttl_ms: 0 });
+                    }
+                    marks
+                };
+                let view = Message::View {
+                    pts_us: encoded.pts.saturating_duration_since(origin).as_micros() as u64,
+                    stats: encoded.stats,
+                    profile: encoded.profile,
+                    chroma: config.chroma,
+                    encoder: format!("{:?}", encoded.encoder),
+                    loss_per_mille: encoded.loss,
+                    controlling,
+                    slot,
+                    marks,
+                };
+                // Keep View and Video adjacent, including under backpressure.
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    peer.send(&view).await?;
+                    peer.video(&encoded.frame).await
+                })
+                .await
+                .map_err(error)?
+                .map_err(error)?;
+                continue;
+            }
+        };
         let result = match next {
             Message::Disconnect => return Ok(()),
             Message::Input(event) => host(|h| h.input(id, event).map_err(error)),
@@ -859,6 +901,8 @@ async fn serve(
                 host(|h| h.store_clipboard(id, image, data).map_err(error))
             }
             Message::Ping(n) => {
+                #[cfg(any(windows, target_os = "linux"))]
+                video.feedback(n);
                 tokio::time::timeout(Duration::from_secs(5), peer.send(&Message::Pong(n)))
                     .await
                     .map_err(error)?
@@ -889,63 +933,22 @@ async fn serve(
                         *previous = title;
                     }
                 }
-                if pipeline.is_none() {
-                    pipeline = Some(capture(
-                        target.clone(),
-                        &config,
-                        #[cfg(windows)]
-                        guest.as_ref().map(|(w, _)| w.clone()),
-                    )?)
+                if !video.running() {
+                    let target = target.clone();
+                    let config = config.clone();
+                    #[cfg(windows)]
+                    let guest = guest.as_ref().map(|(w, _)| w.clone());
+                    video.start(move || {
+                        capture(
+                            target,
+                            &config,
+                            #[cfg(windows)]
+                            guest,
+                        )
+                    })?;
                 }
-                let p = pipeline.as_mut().ok_or("Capture unavailable")?;
                 host(|h| h.current(id).map(|_| ()).map_err(error))?;
-                let period = Duration::from_secs_f64(1.0 / p.abr.profile().fps as f64);
-                // Compensate for timer rounding without accumulating catch-up work.
-                let now = Instant::now();
-                next_frame = if now.duration_since(next_frame) < period / 2 {
-                    next_frame + period
-                } else {
-                    now + period
-                };
-                let profile = p.abr.profile();
-                let net = network();
-                let (frame, stats, pts) = p.timed_unit(net.unwrap_or_default()).map_err(error)?;
-                let (controlling, slot) = host(|h| {
-                    h.current(id).map_err(error)?;
-                    h.indicators()
-                        .into_iter()
-                        .find(|l| l.session.id == id)
-                        .map(|l| (l.controlling, l.session.slot))
-                        .ok_or_else(|| "Disconnected".into())
-                })?;
-                let marks = take_marks(id)?;
-                #[cfg(windows)]
-                let marks = {
-                    let mut marks = marks;
-                    if let Some((x, y)) = cursor_monitor.and_then(wd_input::DesktopSink::cursor) {
-                        // Zero TTL is reserved for host pointer position. Host::observe
-                        // rejects zero TTL from participants. Keep the v1.4 wire format.
-                        marks.push(Spectator::Mark { x, y, ttl_ms: 0 });
-                    }
-                    marks
-                };
-                peer.send(&Message::View {
-                    pts_us: pts.saturating_duration_since(origin).as_micros() as u64,
-                    stats,
-                    profile,
-                    chroma: config.chroma,
-                    encoder: format!("{:?}", p.codec.active_backend()),
-                    loss_per_mille: net.map(|v| v.2),
-                    controlling,
-                    slot,
-                    marks,
-                })
-                .await
-                .map_err(error)?;
-                tokio::time::timeout(Duration::from_secs(5), peer.video(&frame))
-                    .await
-                    .map_err(error)?
-                    .map_err(error)?;
+                video.submit(network(), matches!(next, Message::RequestIdr))?;
                 Ok(())
             }
             _ => Err("Denied".into()),
@@ -1102,6 +1105,11 @@ mod seats {
         WS.lock().map_err(error)?.source(id).map_err(error)
     }
     pub fn remove_display(id: u64) -> ResultOf<()> {
+        let mut moves = MOVES.lock().map_err(error)?;
+        if let Some(i) = moves.iter().position(|m| m.display == id) {
+            let _ = moves.remove(i).window.restore();
+            sound::moved();
+        }
         WS.lock().map_err(error)?.remove(id).map_err(error)
     }
     pub fn seat(display: u64, uid: u32) -> ResultOf<String> {
@@ -1143,26 +1151,78 @@ mod seats {
         }
         Ok(())
     }
-    static MOVE: LazyLock<Mutex<(u64, wd_workspace::WindowTransfer)>> =
-        LazyLock::new(Default::default);
-    pub(super) fn transferred(display: u64) -> ResultOf<u32> {
-        let guard = MOVE.lock().map_err(error)?;
-        if guard.0 != display {
-            return Err("No transferred window".into());
+    struct Placement {
+        display: u64,
+        window: wd_workspace::WindowTransfer,
+        station: bool,
+    }
+    static MOVES: Mutex<Vec<Placement>> = Mutex::new(Vec::new());
+    #[cfg(windows)]
+    pub fn place(display: u64, hwnd: u64) -> ResultOf<()> {
+        let mut moves = MOVES.lock().map_err(error)?;
+        if moves
+            .iter()
+            .any(|m| m.display == display || m.window.assigned(hwnd))
+        {
+            return Err("Окно или монитор уже используется".into());
         }
-        guard.1.pid().map_err(error)
+        let mut window = wd_workspace::WindowTransfer::default();
+        window
+            .place(hwnd, display_source(display)?)
+            .map_err(error)?;
+        moves.push(Placement {
+            display,
+            window,
+            station: true,
+        });
+        Ok(())
+    }
+    #[cfg(windows)]
+    pub(super) fn station_window(hwnd: u64) -> ResultOf<(u64, u32)> {
+        let moves = MOVES.lock().map_err(error)?;
+        let m = moves
+            .iter()
+            .find(|m| m.station && m.window.assigned(hwnd))
+            .ok_or("Окно рабочего места закрыто")?;
+        Ok((display_source(m.display)?, m.window.pid().map_err(error)?))
+    }
+    pub(super) fn transferred(display: u64) -> ResultOf<u32> {
+        MOVES
+            .lock()
+            .map_err(error)?
+            .iter()
+            .find(|m| m.display == display)
+            .ok_or("No transferred window")?
+            .window
+            .pid()
+            .map_err(error)
     }
     pub fn transfer(from: u64, to: u64, restore: bool) -> ResultOf<()> {
-        let mut guard = MOVE.lock().map_err(error)?;
-        let win = &mut guard.1;
+        let mut moves = MOVES.lock().map_err(error)?;
         let hwnd = if restore {
-            win.restore()
+            let index = moves
+                .iter()
+                .rposition(|m| !m.station)
+                .ok_or("Нет перенесённых окон")?;
+            let result = moves[index].window.restore();
+            if result.is_ok() || moves[index].window.pid().is_err() {
+                moves.remove(index);
+            }
+            result.map_err(error)?
         } else {
+            if moves.iter().any(|m| m.display == to) {
+                return Err("Сначала верните предыдущее окно".into());
+            }
             let display = WS.lock().map_err(error)?.source(to).map_err(error)?;
-            win.send(from, display)
-        }
-        .map_err(error)?;
-        guard.0 = if restore { 0 } else { to };
+            let mut window = wd_workspace::WindowTransfer::default();
+            let hwnd = window.send(from, display).map_err(error)?;
+            moves.push(Placement {
+                display: to,
+                window,
+                station: false,
+            });
+            hwnd
+        };
         sound::moved();
         emit(json!({"window":hwnd,"restored":restore}));
         Ok(())
@@ -1291,7 +1351,6 @@ impl Display<'_> {
         stats: &mut Telemetry,
     ) -> ResultOf<Option<i64>> {
         profile.validate().map_err(error)?;
-        self.software = false;
         if let Some(render) = RENDER.get() {
             return Ok(Some(render(id, frame, stats)?));
         }
@@ -1304,7 +1363,14 @@ impl Display<'_> {
         {
             use wd_codec::VideoCodec;
             let start = Instant::now();
-            if let Some(texture) = crate::texture::present(id, profile, &frame.data, false) {
+            let native = if frame.keyframe || !self.software {
+                crate::texture::present(id, profile, &frame.data, false)
+            } else {
+                None
+            };
+            if let Some(texture) = native {
+                self.software = false;
+                self.decoder = None;
                 stats.decode_us = wd_session::micros(start.elapsed());
                 *self.slot.lock().map_err(error)? = Some(PendingFrame {
                     stats: stats.clone(),
@@ -1314,6 +1380,9 @@ impl Display<'_> {
                 return Ok(Some(texture));
             }
             self.software = true;
+            if !frame.keyframe && self.decoder.is_none() {
+                return Err("Missing decoder reference".into());
+            }
             if self.decoder.as_ref().is_none_or(|d| d.chroma != chroma) {
                 self.decoder = Some(
                     wd_codec::Ffmpeg::new(wd_codec::Backend::Software, profile.clone(), chroma)
@@ -1339,6 +1408,13 @@ impl Display<'_> {
 enum Packet {
     Header(Message),
     Video(wd_codec::AccessUnit),
+}
+
+// Ping/Pong echo an opaque u64. Tag the high byte to distinguish feedback
+// from legacy millisecond timestamps. A 24-bit sample covers the 10s timeout.
+const RTT_TAG: u64 = 0xD1;
+fn heartbeat(now_ms: u64, rtt_us: u32) -> u64 {
+    (RTT_TAG << 56) | (u64::from(rtt_us.min(0xFF_FFFF)) << 32) | (now_ms & 0xFFFF_FFFF)
 }
 
 // Mux has one persistent reader. These receive calls wait on its channel and
@@ -1372,13 +1448,14 @@ async fn client_loop(
     let mut next_ping = tokio::time::Instant::now();
     let mut header = None;
     let mut outstanding = 0u8;
+    let mut resync = false;
     let mut waking = false;
     let mut deadline = tokio::time::Instant::now();
     loop {
         let waiting = ping.is_some() || outstanding != 0 || waking;
         let request = tokio::select! {
             _ = tokio::time::sleep_until(deadline), if waiting => return Err("Video or heartbeat timed out".into()),
-            _ = tokio::time::sleep_until(next_ping), if ping.is_none() => Request::Send(Message::Ping(wd_session::now_ms())),
+            _ = tokio::time::sleep_until(next_ping), if ping.is_none() => Request::Send(Message::Ping(heartbeat(wd_session::now_ms(), last_rtt))),
             request = queue.recv() => match request {
                 Some(r) => r,
                 None => return Ok(()),
@@ -1395,7 +1472,8 @@ async fn client_loop(
                         let rtt = wd_session::micros(start.elapsed());
                         jitter = if last_rtt == 0 { 0 } else { last_rtt.abs_diff(rtt) };
                         last_rtt = rtt;
-                        next_ping = tokio::time::Instant::now() + Duration::from_secs(2);
+                        let interval = if outstanding > 0 { 250 } else { 2000 };
+                        next_ping = tokio::time::Instant::now() + Duration::from_millis(interval);
                     }
                     Packet::Header(view @ Message::View { .. }) if outstanding > 0 => header = Some(view),
                     Packet::Video(frame) => {
@@ -1403,11 +1481,31 @@ async fn client_loop(
                             controlling,slot:pad,marks }) = header.take() else { return Err("Missing frame header".into()) };
                         if frame.sequence != stats.frame { return Err("Frame mismatch".into()); }
                         outstanding -= 1;
-                        if stats.rtt_us == 0 {
+                        // TCP displays the latest local round trip. Only QUIC
+                        // has fresh transport statistics from the sender.
+                        if loss_per_mille.is_none() || stats.rtt_us == 0 {
                             stats.rtt_us = last_rtt;
                             stats.jitter_us = jitter;
                         }
-                        let texture = display.output_frame(chroma, id, frame, &profile, &mut stats)?;
+                        let keyframe = frame.keyframe;
+                        if resync && !keyframe {
+                            // Refill the credit ourselves: Dart only requests a
+                            // successor for frames which actually reached it.
+                            peer.send(&Message::NextFrame).await.map_err(error)?;
+                            outstanding += 1;
+                            continue;
+                        }
+                        let texture = match display.output_frame(chroma, id, frame, &profile, &mut stats) {
+                            Ok(texture) => texture,
+                            Err(_) if !keyframe && display.software => {
+                                peer.send(&Message::RequestIdr).await.map_err(error)?;
+                                outstanding += 1;
+                                resync = true;
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        };
+                        resync = false;
                         audio.video(pts_us);
                         emit(json!({"session":session,"texture":texture,"software":display.software,"encoder":encoder,"loss":loss_per_mille,"control":controlling,"slot":pad,"marks":marks,"profile":profile,"chroma":chroma,"telemetry":stats,"ms":stats.milliseconds(),"latency":latency(&stats)}));
                     }
@@ -1467,8 +1565,8 @@ async fn client_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test]
-    async fn input_reaches_peer_while_video_is_outstanding() {
+    #[cfg(any(windows, target_os = "linux"))]
+    async fn tcp_pair() -> (Peer<wd_net::Mux>, Peer<wd_net::Mux>, std::net::SocketAddr) {
         #[derive(Default)]
         struct Store(HashMap<String, wd_crypto::Secret>);
         impl wd_crypto::Vault for Store {
@@ -1495,8 +1593,51 @@ mod tests {
             wd_session::connect(client.unwrap(), &a, b.id, true, &trust, |_| {}),
             wd_session::connect(socket, &b, a.id, false, &trust, |_| {})
         );
-        let (mut client, _a) = client.unwrap().with_audio().unwrap();
-        let (mut server, _b) = server.unwrap().with_audio().unwrap();
+        let (client, _a) = client.unwrap().with_audio().unwrap();
+        let (server, _b) = server.unwrap().with_audio().unwrap();
+        (client, server, addr)
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[tokio::test]
+    #[ignore = "local timing benchmark, run with --release --ignored --nocapture"]
+    async fn encrypted_rtt_during_capture_stall() {
+        let (mut client, mut server, _) = tcp_pair().await;
+        let mut video = video::Requests::default();
+        let (release, stalled) = std::sync::mpsc::channel();
+        video
+            .start(move || {
+                let _ = stalled.recv_timeout(Duration::from_secs(5));
+                Err("test capture stopped".into())
+            })
+            .unwrap();
+        video.submit(None, false).unwrap();
+        let mut samples = Vec::new();
+        for n in 0..110 {
+            let start = Instant::now();
+            client.send(&Message::Ping(n)).await.unwrap();
+            let video::Event::Command(Message::Ping(v)) = video.next(&mut server).await.unwrap()
+            else {
+                panic!("missed ping")
+            };
+            server.send(&Message::Pong(v)).await.unwrap();
+            assert!(matches!(client.read().await.unwrap(), Message::Pong(v) if n == v));
+            if n >= 10 {
+                samples.push(start.elapsed().as_micros());
+            }
+        }
+        release.send(()).unwrap();
+        samples.sort_unstable();
+        println!(
+            "TCP loopback RTT with capture blocked: p50 {} us, p95 {} us",
+            samples[50], samples[95]
+        );
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[tokio::test]
+    async fn input_reaches_peer_while_video_is_outstanding() {
+        let (mut client, mut server, addr) = tcp_pair().await;
         let (tx, mut rx) = mpsc::channel(8);
         let frames = FrameSlot::default();
         let audio = sound::Controls::new(Default::default());
@@ -1514,30 +1655,52 @@ mod tests {
             };
             server.send(&Message::Pong(n)).await.unwrap();
             tx.send(Request::Send(Message::NextFrame)).await.unwrap();
-            let mut pending = 0;
+            let mut video = video::Requests::default();
+            video.due = Instant::now() + Duration::from_secs(5);
             // Withhold the frame until the input arrives. A synchronous
             // request/response client cannot make progress here.
             tx.send(Request::Send(Message::Input(wd_input::Input::Wheel(120))))
                 .await
                 .unwrap();
             assert!(matches!(
-                next_request(
-                    &mut server,
-                    &mut pending,
-                    Instant::now() + Duration::from_secs(5)
-                )
-                .await
-                .unwrap(),
-                Message::Input(wd_input::Input::Wheel(120))
+                video.next(&mut server).await.unwrap(),
+                video::Event::Command(Message::Input(wd_input::Input::Wheel(120)))
             ));
-            assert_eq!(pending, 1);
+            video.due = Instant::now();
             assert!(matches!(
-                next_request(&mut server, &mut pending, Instant::now())
-                    .await
-                    .unwrap(),
-                Message::NextFrame
+                video.next(&mut server).await.unwrap(),
+                video::Event::Command(Message::NextFrame)
             ));
-            assert_eq!(pending, 0);
+            // Hold the capture worker at startup until another input and a
+            // heartbeat have passed through the encrypted TCP connection.
+            let (release, stalled) = std::sync::mpsc::channel();
+            video
+                .start(move || {
+                    let _ = stalled.recv_timeout(Duration::from_secs(3));
+                    Err("test capture stopped".into())
+                })
+                .unwrap();
+            video.submit(None, false).unwrap();
+            tx.send(Request::Send(Message::RequestIdr)).await.unwrap();
+            tx.send(Request::Send(Message::Input(wd_input::Input::Wheel(-120))))
+                .await
+                .unwrap();
+            tx.send(Request::Send(Message::Ping(42))).await.unwrap();
+            assert!(matches!(
+                video.next(&mut server).await.unwrap(),
+                video::Event::Command(Message::Input(wd_input::Input::Wheel(-120)))
+            ));
+            assert!(matches!(
+                video.next(&mut server).await.unwrap(),
+                video::Event::Command(Message::Ping(42))
+            ));
+            server.send(&Message::Pong(42)).await.unwrap();
+            release.send(()).unwrap();
+            assert!(matches!(video.next(&mut server).await, Err(e) if e == "test capture stopped"));
+            assert!(matches!(
+                video.next(&mut server).await.unwrap(),
+                video::Event::Command(Message::RequestIdr)
+            ));
             tx.send(Request::Send(Message::Disconnect)).await.unwrap();
         };
         tokio::time::timeout(Duration::from_secs(2), async {

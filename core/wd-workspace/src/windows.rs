@@ -51,6 +51,53 @@ pub struct WindowTransfer {
     saved: Option<(usize, u32, RECT, u64)>,
 }
 impl WindowTransfer {
+    pub fn assigned(&self, window: u64) -> bool {
+        self.saved.is_some_and(|(hwnd, pid, _, _)| {
+            hwnd as u64 == window && wd_audio::window_pid(window).ok() == Some(pid)
+        })
+    }
+
+    /// Only explicitly selected, visible application windows may be placed.
+    /// Do not activate the game or redirect the desktop keyboard.
+    pub fn place(&mut self, window: u64, to: u64) -> io::Result<()> {
+        let h = window as HWND;
+        let pid = wd_audio::window_pid(window)?;
+        let mut r = RECT::default();
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            if self.saved.is_some()
+                || pid == std::process::id()
+                || IsWindowVisible(h) == 0
+                || GetAncestor(h, GA_ROOT) != h
+                || IsIconic(h) != 0
+                || IsZoomed(h) != 0
+                || MonitorFromWindow(h, MONITOR_DEFAULTTONULL) as u64 == to
+            {
+                return Err(denied());
+            }
+            check(GetWindowRect(h, &mut r))?;
+            check(GetMonitorInfoW(to as _, &mut info))?;
+            let work = info.rcWork;
+            check(SetWindowPos(
+                h,
+                null_mut(),
+                work.left,
+                work.top,
+                work.right - work.left,
+                work.bottom - work.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            ))?;
+            self.saved = Some((h as usize, pid, r, to));
+            if self.pid().is_err() {
+                let _ = self.restore();
+                return Err(denied());
+            }
+        }
+        Ok(())
+    }
     pub fn pid(&self) -> io::Result<u32> {
         let (hwnd, pid, _, display) = self.saved.ok_or_else(denied)?;
         if unsafe { MonitorFromWindow(hwnd as _, MONITOR_DEFAULTTONULL) as u64 } != display {
@@ -211,14 +258,19 @@ impl Native {
         Err(io::ErrorKind::TimedOut.into())
     }
     pub fn source(&self) -> io::Result<u64> {
-        if self.active
-            && monitors()?.contains(&self.monitor)
-            && !matches!(&self.driver, Driver::Parsec(d) if d.device_name(self.monitor).is_none())
-        {
-            Ok(self.monitor as u64)
-        } else {
-            Err(denied())
+        if !self.active {
+            return Err(denied());
         }
+        // Adding a second virtual display may invalidate the first HMONITOR.
+        // Re-resolve by driver identity, never by enumeration order.
+        monitors()?
+            .into_iter()
+            .find(|&m| match &self.driver {
+                Driver::Parsec(d) => d.device_name(m).is_some(),
+                Driver::Cli(_) => m == self.monitor,
+            })
+            .map(|m| m as u64)
+            .ok_or_else(denied)
     }
     pub fn isolate(&mut self, sandbox: GuestSandbox) -> io::Result<()> {
         if !matches!(sandbox, GuestSandbox::WindowsAppContainer) {
@@ -887,6 +939,40 @@ fn check_private_acl(container: &Container, pid: u32) -> io::Result<()> {
     }
     Ok(())
 }
+#[test]
+#[ignore = "adds two temporary monitors on a Windows desktop with Parsec VDD"]
+fn two_virtual_monitors() -> io::Result<()> {
+    let profile = VideoProfile {
+        width: 1280,
+        height: 720,
+        fps: 60,
+        codec: wd_protocol::Codec::H264,
+        max_kbps: 6000,
+        adaptive: true,
+    };
+    let before = monitors()?.len();
+    let mut first = Native::create(DisplayBackend::IddCx, profile.clone(), "test-2".into())?;
+    let mut second = Native::create(DisplayBackend::IddCx, profile, "test-3".into())?;
+    assert_ne!(first.source()?, second.source()?);
+    assert_eq!(monitors()?.len(), before + 2);
+    first.stop()?;
+    for _ in 0..50 {
+        if monitors()?.len() == before + 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    second.source()?;
+    second.stop()?;
+    for _ in 0..50 {
+        if monitors()?.len() == before {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err(io::Error::other("Display cleanup timed out"))
+}
+
 /// Exercise WGC and the current monitor without persisting or transmitting any pixels.
 #[test]
 #[ignore = "requires an interactive Windows desktop and captures local frames in memory"]
