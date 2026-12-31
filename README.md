@@ -9,13 +9,13 @@
 ![Windows 10/11](https://img.shields.io/badge/Windows%2010%2F11-0078D6?style=flat&logo=windows&logoColor=white)
 ![Linux](https://img.shields.io/badge/Linux-333333?style=flat&logo=linux&logoColor=white)
 ![Android](https://img.shields.io/badge/Android-3DDC84?style=flat&logo=android&logoColor=white)
-[![Release v1.6.1](https://img.shields.io/badge/Release%20v1.6.1-brightgreen?style=flat)](https://github.com/teri-farti/World_Desktop/releases/tag/v1.6.1)
+[![Release v1.6.2](https://img.shields.io/badge/Release%20v1.6.2-brightgreen?style=flat)](https://github.com/teri-farti/World_Desktop/releases/tag/v1.6.2)
 
 Cross-platform, ultra-low-latency remote desktop, game/application streaming, **Virtual Couch Co-op**, **Second Monitor / Graphics Tablet**, and isolated **Multi-Seat Virtual Workspaces** for **Windows**, **Linux**, and **Android**. Built with a high-performance **Rust** core, a **Zero-Knowledge** signaling server, and a **Flutter** UI.
 
 ---
 
-**[Download World Desktop v1.6.1](https://github.com/teri-farti/World_Desktop/releases/tag/v1.6.1)** · [What's new](CHANGELOG.md)
+**[Download World Desktop v1.6.2](https://github.com/teri-farti/World_Desktop/releases/tag/v1.6.2)** · [What's new](CHANGELOG.md)
 
 Rust implements authenticated peer connections, encrypted signaling, local audit, media and input adapters. The [Flutter application](app/README.md) connects to wd-ffi and includes Android, Windows and Linux runners. The feature list below describes the product roadmap. Read the [runtime guide and current limits](docs/RUNTIME.md) before testing with other people. [Audio setup](docs/AUDIO.md) covers device requirements, permissions and the v2 protocol. End-to-end latency and device compatibility need hardware validation.
 
@@ -25,21 +25,21 @@ Rust implements authenticated peer connections, encrypted signaling, local audit
 
 | Platform | Download and setup |
 | --- | --- |
-| Windows x64 | [Setup](https://github.com/teri-farti/World_Desktop/releases/download/v1.6.1/WorldDesktop-1.6.1-windows-x64-setup.exe) or [portable ZIP](https://github.com/teri-farti/World_Desktop/releases/download/v1.6.1/WorldDesktop-1.6.1-windows-x64-portable.zip). Extract the entire ZIP into a writable folder. Both builds include FFmpeg and the Visual C++ runtime. |
-| Linux | Ubuntu 24.04 [amd64](https://github.com/teri-farti/World_Desktop/releases/download/v1.6.1/world-desktop-1.6.1-amd64.deb) or [arm64](https://github.com/teri-farti/World_Desktop/releases/download/v1.6.1/world-desktop-1.6.1-arm64.deb). Run `sudo apt install ./world-desktop-1.6.1-$(dpkg --print-architecture).deb`. [AppImages](https://github.com/teri-farti/World_Desktop/releases/tag/v1.6.1) offer dependency setup on apt desktops with polkit. |
-| Android 11+ client | [ARM64 APK](https://github.com/teri-farti/World_Desktop/releases/download/v1.6.1/WorldDesktop-1.6.1-android-arm64-v8a.apk) or [ARMv7 APK](https://github.com/teri-farti/World_Desktop/releases/download/v1.6.1/WorldDesktop-1.6.1-android-armeabi-v7a.apk). Native libraries are included. |
+| Windows x64 | [Setup](https://github.com/teri-farti/World_Desktop/releases/download/v1.6.2/WorldDesktop-1.6.2-windows-x64-setup.exe) or [portable ZIP](https://github.com/teri-farti/World_Desktop/releases/download/v1.6.2/WorldDesktop-1.6.2-windows-x64-portable.zip). Extract the entire ZIP into a writable folder. Both builds include FFmpeg and the Visual C++ runtime. |
+| Linux | Ubuntu 24.04 [amd64](https://github.com/teri-farti/World_Desktop/releases/download/v1.6.2/world-desktop-1.6.2-amd64.deb) or [arm64](https://github.com/teri-farti/World_Desktop/releases/download/v1.6.2/world-desktop-1.6.2-arm64.deb). Run `sudo apt install ./world-desktop-1.6.2-$(dpkg --print-architecture).deb`. [AppImages](https://github.com/teri-farti/World_Desktop/releases/tag/v1.6.2) offer dependency setup on apt desktops with polkit. |
+| Android 11+ client | [ARM64 APK](https://github.com/teri-farti/World_Desktop/releases/download/v1.6.2/WorldDesktop-1.6.2-android-arm64-v8a.apk) or [ARMv7 APK](https://github.com/teri-farti/World_Desktop/releases/download/v1.6.2/WorldDesktop-1.6.2-android-armeabi-v7a.apk). Native libraries are included. |
 
 For persistent access, exchange device cards and verify fingerprints on both sides. On the host, select **Contacts → Own devices → Permissions**, choose a screen and enable **Always allow without PIN**. Connect over TCP with **Trusted device**. Enable **Start at login** in Settings if needed. The current UI is in Russian.
 
 ### Обновление и управление на телефоне
 
-Установите v1.6.1 поверх старой версии на обоих устройствах. На Windows сначала выберите «Завершить сеансы и выйти» в меню значка в трее. На Android выберите APK той же архитектуры и нажмите «Обновить». Не удаляйте приложение и не очищайте данные. После перезапуска выберите сохранённый ПК. При прежних ключах, разрешениях и сетевом адресе новый QR не нужен.
+Установите v1.6.2 поверх старой версии на обоих устройствах. На Windows сначала выберите «Завершить сеансы и выйти» в меню значка в трее. На Android выберите APK той же архитектуры и нажмите «Обновить». Не удаляйте приложение и не очищайте данные. После перезапуска выберите сохранённый ПК. При прежних ключах, разрешениях и сетевом адресе новый QR не нужен.
 
 На телефоне поток открывается горизонтально на весь экран. Стрелка снизу справа открывает панель. Нажмите на спидометр для статистики или выберите **Вписать → Растянуть на весь экран**. Масштаб меняется двумя пальцами прямо в режиме ввода. Для возврата к исходному масштабу снова выберите режим отображения. Для выхода из полноэкранного режима нажмите «Назад».
 
 Откройте **Настройки → Экранный геймпад → Профили**. Добавьте набор «Геймпад» или «WASD и мышь». В разделе «Настроить кнопки» нажмите + для нового элемента. Тап открывает выбор действия, формы и размера. Перетаскивание меняет положение. Изменения автоматически сохраняются в выбранном профиле. Доступны 16 профилей до 160 элементов каждый. Прежняя раскладка находится в профиле «Основной». Переключать наборы можно и через значок слоёв в сеансе.
 
-Для ввода нужны права на соответствующее устройство. В Windows проверьте **Контакты → Мои устройства → Права** для телефона. Для виртуального геймпада требуется рабочий драйвер ViGEmBus. Обновите ПК и телефон до 1.6.1 для синхронизации курсора на физическом и дополнительном мониторах. Если Windows скрывает указатель или он на другом экране, стрелка на телефоне пропадает.
+Для ввода нужны права на соответствующее устройство. В Windows проверьте **Контакты → Мои устройства → Права** для телефона. Для виртуального геймпада требуется рабочий драйвер ViGEmBus. Обновите ПК и телефон до 1.6.2 для синхронизации курсора на физическом и дополнительном мониторах. Если Windows скрывает указатель или он на другом экране, стрелка на телефоне пропадает.
 
 ### Один ПК и два телефона
 
@@ -56,7 +56,7 @@ For persistent access, exchange device cards and verify fingerprints on both sid
 
 **Работа в фоне.** На Windows включите «Настройки → Запускать при входе в систему». После обновления со старой версии переключите этот пункт заново. Крестик скроет окно в трей. Левый клик по значку откроет окно, правый покажет команду «Завершить сеансы и выйти». На Android в активном сеансе нажмите «Свернуть без отключения». Вернуться можно через уведомление или значок приложения. Удаление задачи из недавних завершает сеанс. После принудительной остановки или перезагрузки подключитесь заново.
 
-1. **На всех трёх устройствах** установите World Desktop 1.6.1. Для подключения через интернет войдите в один аккаунт [Tailscale](https://tailscale.com/download) на каждом устройстве. В установщике Windows отметьте **Tailscale**. Проброс портов на роутере не нужен.
+1. **На всех трёх устройствах** установите World Desktop 1.6.2. Для подключения через интернет войдите в один аккаунт [Tailscale](https://tailscale.com/download) на каждом устройстве. В установщике Windows отметьте **Tailscale**. Проброс портов на роутере не нужен.
 2. **На основном ПК** нажмите **Начать настройку → Принимать подключения → Tailscale → Создать код ПК**. Оставьте окно открытым. Для работы только дома можно выбрать домашнюю сеть.
 3. **На телефоне** нажмите **Сканировать QR** и наведите камеру на код ПК. Нажмите **Сверить и отправить запрос** и сравните отпечаток с экраном ПК. Код действует пять минут и принимает один ответ. Без камеры выберите **Начать настройку → Подключиться к ПК** и вставьте код.
 4. **На основном ПК** выберите монитор. Для управления Windows включите **Управлять без подтверждения**. По желанию добавьте звук, файлы и запуск при входе. Нажмите **Разрешить управление** и сверьте отпечаток телефона. Когда увидите **Приём открыт**, нажмите **Подключиться** на телефоне.

@@ -793,14 +793,7 @@ async fn serve(
         let next = match next {
             video::Event::Command(msg) => msg,
             video::Event::Video(encoded) => {
-                let (controlling, slot) = host(|h| {
-                    h.current(id).map_err(error)?;
-                    h.indicators()
-                        .into_iter()
-                        .find(|l| l.session.id == id)
-                        .map(|l| (l.controlling, l.session.slot))
-                        .ok_or_else(|| "Disconnected".into())
-                })?;
+                let (controlling, slot) = host(|h| h.frame_state(id).map_err(error))?;
                 let marks = take_marks(id)?;
                 #[cfg(windows)]
                 let marks = {
@@ -823,14 +816,7 @@ async fn serve(
                     slot,
                     marks,
                 };
-                // Keep View and Video adjacent, including under backpressure.
-                tokio::time::timeout(Duration::from_secs(5), async {
-                    peer.send(&view).await?;
-                    peer.video(&encoded.frame).await
-                })
-                .await
-                .map_err(error)?
-                .map_err(error)?;
+                video.track_write(peer.queue_view(&view, &encoded.frame).map_err(error)?);
                 continue;
             }
         };
@@ -1473,13 +1459,17 @@ impl DeliveryWindow {
         }
     }
 
-    // Two samples before ramp-up. A single delayed Pong must not grow
-    // the window and feed a queue that is already congested.
+    // Start conservatively. With four or more samples, ignore the fastest
+    // outlier as well: one unusually short RTT can otherwise starve a WAN
+    // stream for the next five heartbeats and trigger false congestion.
     fn path_rtt(&self) -> Option<u32> {
         if !self.negotiated || self.recent[1] == 0 {
             return None;
         }
-        self.recent.iter().copied().filter(|v| *v != 0).min()
+        let mut samples = self.recent;
+        let count = samples.iter().take_while(|&&v| v != 0).count();
+        samples[..count].sort_unstable();
+        Some(samples[usize::from(count >= 4)])
     }
 
     fn congested(&self) -> bool {
@@ -1728,7 +1718,74 @@ mod tests {
         assert_eq!(client.path_rtt(), Some(75_000));
         assert!(!client.congested());
         client.observe(regular, regular, 5_000).unwrap();
+        assert_eq!(client.path_rtt(), Some(75_000));
+        client.observe(regular, regular, 5_000).unwrap();
         assert_eq!(client.path_rtt(), Some(5_000));
+    }
+
+    #[test]
+    fn wan_window_survives_a_fast_outlier_but_reacts_to_a_queue() {
+        let mut window = DeliveryWindow {
+            negotiated: true,
+            ..Default::default()
+        };
+        for rtt in [60_000, 61_000, 59_000, 24_000, 60_000, 84_000] {
+            window.observe(1, 1, rtt).unwrap();
+        }
+        assert_eq!(window.path_rtt(), Some(59_000));
+        assert!(!window.congested());
+        window.observe(1, 1, 120_000).unwrap();
+        assert!(!window.congested());
+        window.observe(1, 1, 115_000).unwrap();
+        assert!(window.congested());
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[tokio::test]
+    async fn encrypted_input_passes_blocked_video_without_starting_another_frame() {
+        let (mut client, mut server, _) = tcp_pair().await;
+        let mut video = video::Requests::default();
+        let (release, stalled) = tokio::sync::oneshot::channel();
+        video.track_write(stalled);
+        client.send(&Message::Ping(7)).await.unwrap();
+        client.send(&Message::NextFrame).await.unwrap();
+        let start = Instant::now();
+        for dy in 1..=64 {
+            client
+                .send(&Message::Input(wd_input::Input::Wheel(dy)))
+                .await
+                .unwrap();
+            assert!(matches!(
+                video.next(&mut server).await.unwrap(),
+                video::Event::Command(Message::Input(wd_input::Input::Wheel(n))) if n == dy
+            ));
+        }
+        eprintln!(
+            "64 encrypted input events with video write held: {:?}",
+            start.elapsed()
+        );
+        release.send(Ok(())).unwrap();
+        assert!(matches!(
+            video.next(&mut server).await.unwrap(),
+            video::Event::Command(Message::Ping(7))
+        ));
+        assert!(matches!(
+            video.next(&mut server).await.unwrap(),
+            video::Event::Command(Message::NextFrame)
+        ));
+
+        // A failed or abandoned write must stop the stream, even with credits.
+        let (release, stalled) = tokio::sync::oneshot::channel();
+        video.track_write(stalled);
+        client.send(&Message::NextFrame).await.unwrap();
+        release
+            .send(Err(std::io::ErrorKind::BrokenPipe.into()))
+            .unwrap();
+        assert!(video.next(&mut server).await.is_err());
+        let (release, stalled) = tokio::sync::oneshot::channel();
+        video.track_write(stalled);
+        drop(release);
+        assert!(video.next(&mut server).await.is_err());
     }
 
     #[cfg(any(windows, target_os = "linux"))]

@@ -121,7 +121,7 @@ fn desktop_latency() {
             input.1, times[60], times[114], sizes.iter().sum::<usize>() / sizes.len(), sizes[114], sizes[119]);
         println!("paced={paced} scroll={scroll}, encode max {} us, modeled 8 Mbps queue + send p50/p95/max {} / {} / {} us",
             times[119], wire[60], wire[114], wire[119]);
-        for (rtt_ms, credits) in [(40, 4), (52, 5), (75, 6), (110, 6)] {
+        for (rtt_ms, credits) in [(40, 4), (52, 5), (60, 5), (75, 6), (84, 6), (110, 6)] {
             for window in [3, credits] {
                 replay(&trace, rtt_ms, window);
             }

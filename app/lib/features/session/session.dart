@@ -56,6 +56,33 @@ int frameWindow(int rttUs, int fps, {int? pathRttUs, bool congested = false}) =>
       pathRttUs == null || congested ? 3 : 6,
     );
 
+// Only an unsent run of motion with the same button state is replaceable.
+// Keep coordinates on presses/releases and order relative to all other input.
+class _Motion {
+  _Motion(this.absolute, Json data) : data = {...data};
+  final bool absolute;
+  final Json data;
+
+  bool merge(bool nextAbsolute, Json next) {
+    if (absolute != nextAbsolute || data['buttons'] != next['buttons']) {
+      return false;
+    }
+    if (absolute) {
+      data['x'] = next['x'];
+      data['y'] = next['y'];
+    } else {
+      final int dx = data['dx'] + next['dx'];
+      final int dy = data['dy'] + next['dy'];
+      if (dx.abs() > 32768 || dy.abs() > 32768) return false;
+      data['dx'] = dx;
+      data['dy'] = dy;
+    }
+    return true;
+  }
+
+  String encode() => jsonEncode({absolute ? 'DesktopPointer' : 'Mouse': data});
+}
+
 /// Video is independent of navigation. Only a format/control change or a
 /// software frame rebuilds the viewport. HUD updates are throttled separately.
 class Live extends ChangeNotifier {
@@ -129,7 +156,13 @@ class Live extends ChangeNotifier {
       await detach();
       return;
     }
+    // Both legacy and current hosts accept two requests. Start the next
+    // Android capture without paying a round trip after the initial IDR.
+    if (Platform.isAndroid) _window = 2;
     await api.requestFrame(sessionId: id, idr: true);
+    if (Platform.isAndroid && !closed) {
+      await api.requestFrame(sessionId: id, idr: false);
+    }
   }
 
   Future<void> detach() async {
@@ -216,6 +249,7 @@ class Live extends ChangeNotifier {
     if (control != event['control']) {
       _epoch++;
       _buttons = 0;
+      _motion = null;
     }
     texture = event['texture'];
     control = event['control'];
@@ -308,28 +342,38 @@ class Live extends ChangeNotifier {
   int _pending = 0;
   int _epoch = 0;
   int _buttons = 0;
+  _Motion? _motion;
+
+  @protected
+  Future<void> writeInput(String json) =>
+      api.sendInput(sessionId: id, input: json);
+
   Future<void> input(Json event) {
     if (closed || !control) return Future.value();
     // FRB calls run on a worker pool. Keep key-up after key-down, even
     // if several pointers or a keyboard shortcut arrive in the same tick.
     final epoch = _epoch;
-    final mouse = event['Mouse'] ?? event['DesktopPointer'];
+    final absolute = event.containsKey('DesktopPointer');
+    final Json? mouse = event[absolute ? 'DesktopPointer' : 'Mouse'];
+    _Motion? motion;
     if (mouse != null) {
-      if (_pending >= 12 &&
-          mouse['buttons'] == _buttons &&
-          (event.containsKey('DesktopPointer') ||
-              mouse['dx'] != 0 ||
-              mouse['dy'] != 0)) {
-        return Future.value();
+      if (mouse['buttons'] == _buttons &&
+          (absolute || mouse['dx'] != 0 || mouse['dy'] != 0)) {
+        if (_motion?.merge(absolute, mouse) == true) return _inputs;
+        if (_pending >= 12) return Future.value();
+        motion = _Motion(absolute, mouse);
       }
       _buttons = mouse['buttons'];
     }
-    final json = jsonEncode(event);
+    _motion = motion;
+    final json = motion == null ? jsonEncode(event) : null;
     _pending++;
     return _inputs = _inputs.then((_) async {
       try {
-        if (!closed && control && epoch == _epoch)
-          await api.sendInput(sessionId: id, input: json);
+        if (identical(_motion, motion)) _motion = null;
+        if (!closed && control && epoch == _epoch) {
+          await writeInput(json ?? motion!.encode());
+        }
       } catch (e) {
         if (!closed) onError(e);
       } finally {

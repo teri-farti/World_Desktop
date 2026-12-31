@@ -156,9 +156,12 @@ impl<L: Link> Peer<L> {
         }
         Ok(())
     }
-    async fn send_part(&mut self, message: &Message) -> Result<(), Error> {
+    fn seal_control(&mut self, message: &Message) -> Result<Vec<u8>, Error> {
         let bytes = wd_crypto::Secret::new(encode(message).map_err(|_| Unauthorized)?);
-        let data = self.keys.control.send(&bytes).map_err(|_| Unauthorized)?;
+        self.keys.control.send(&bytes).map_err(|_| Unauthorized)
+    }
+    async fn send_part(&mut self, message: &Message) -> Result<(), Error> {
+        let data = self.seal_control(message)?;
         self.link
             .send(Channel::ReliableControl, &data)
             .await
@@ -218,12 +221,15 @@ impl<L: Link> Peer<L> {
             Upload::File { name, drag } => Message::File { name, data, drag },
         })
     }
-    pub async fn video(&mut self, unit: &wd_codec::AccessUnit) -> Result<(), Error> {
+    fn seal_video(&mut self, unit: &wd_codec::AccessUnit) -> Result<Vec<u8>, Error> {
         let mut frame = Vec::with_capacity(9 + unit.data.len());
         frame.extend_from_slice(&unit.sequence.to_be_bytes());
         frame.push(unit.keyframe as u8);
         frame.extend(&unit.data);
-        let sealed = self.keys.media.send(&frame).map_err(|_| Unauthorized)?;
+        self.keys.media.send(&frame).map_err(|_| Unauthorized)
+    }
+    pub async fn video(&mut self, unit: &wd_codec::AccessUnit) -> Result<(), Error> {
+        let sealed = self.seal_video(unit)?;
         self.link
             .send(Channel::Video, &sealed)
             .await
@@ -389,6 +395,20 @@ impl Peer<wd_net::Socket> {
     }
 }
 impl Peer<wd_net::Mux> {
+    /// A send failure is terminal, just as for send() followed by video().
+    pub fn queue_view(
+        &mut self,
+        view: &Message,
+        unit: &wd_codec::AccessUnit,
+    ) -> Result<tokio::sync::oneshot::Receiver<io::Result<()>>, Error> {
+        if !matches!(view, Message::View { stats, .. } if stats.frame == unit.sequence) {
+            return Err(Unauthorized);
+        }
+        let header = self.seal_control(view)?;
+        let frame = self.seal_video(unit)?;
+        self.link.queue_view(header, frame).map_err(|_| Unavailable)
+    }
+
     pub fn migrate(&self, local: std::net::SocketAddr) -> io::Result<()> {
         self.link.migrate(local)
     }
@@ -982,6 +1002,23 @@ mod tests {
         .await
         .unwrap();
         host.video(&unit).await.unwrap();
+        // Queue the real View + Video path as well, then a control reply.
+        // The reply cannot split the pair, even without awaiting the writer.
+        let view = Message::View {
+            pts_us: 321,
+            stats: timing.clone(),
+            profile: profile.clone(),
+            chroma: Chroma::Yuv420,
+            encoder: "Software".into(),
+            loss_per_mille: Some(40),
+            controlling: false,
+            slot: None,
+            marks: vec![],
+        };
+        assert!(host.queue_view(&Message::Ping(1), &unit).is_err());
+        let written = host.queue_view(&view, &unit).unwrap();
+        host.send(&Message::Pong(9)).await.unwrap();
+        written.await.unwrap().unwrap();
         let Message::Stats(mut observed, received_profile, Chroma::Yuv420) =
             guest.read().await.unwrap()
         else {
@@ -990,6 +1027,13 @@ mod tests {
         assert_eq!(timing, observed);
         assert_eq!(received_profile, profile);
         let frame = guest.frame().await.unwrap();
+        assert!(
+            matches!(guest.read().await.unwrap(), Message::View { stats, .. } if stats == timing)
+        );
+        let queued = guest.frame().await.unwrap();
+        assert_eq!(queued.sequence, unit.sequence);
+        assert_eq!(queued.data, unit.data);
+        assert!(matches!(guest.read().await.unwrap(), Message::Pong(9)));
         let texture = present(&mut codec(), frame, &mut observed, |pix| {
             assert!(pix.bgra[2] > 240 && pix.bgra[4 * 96] > 240);
             Ok(77)

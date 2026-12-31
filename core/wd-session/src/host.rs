@@ -299,6 +299,11 @@ impl<B: GamepadBackend, J: LocalJournal> Host<B, J> {
         })?;
         Ok(id)
     }
+    /// The video loop only needs the active link's current input state.
+    pub fn frame_state(&self, id: SessionId) -> Result<(bool, Option<Slot>), Error> {
+        let session = self.current(id)?;
+        Ok((self.links[&id].controlling, session.slot))
+    }
     pub fn indicators(&self) -> Vec<Indicator> {
         self.links
             .values()

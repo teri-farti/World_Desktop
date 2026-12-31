@@ -77,7 +77,13 @@ public final class SurfaceDecoder implements AutoCloseable {
     public synchronized boolean push(byte[] unit, long frame, boolean keyframe) {
         if (closed || session == null) return false;
         if (needKeyframe && !keyframe) return true;
-        int slot = decoder.dequeueInputBuffer(2000);
+        int slot = decoder.dequeueInputBuffer(0);
+        if (slot < 0) {
+            // push holds the same monitor as the output poll. Recycle any
+            // ready buffers here before waiting for a slot or requesting IDR.
+            drainReady();
+            slot = decoder.dequeueInputBuffer(2000);
+        }
         if (slot < 0) {
             // The missed unit may be a reference. Ignore dependent frames
             // already in flight and restart on the next IDR.
@@ -107,8 +113,8 @@ public final class SurfaceDecoder implements AutoCloseable {
         return true;
     }
 
-    public synchronized void drain() {
-        if (closed) return;
+    // Called with the decoder monitor held. Only drain() schedules a poll.
+    private void drainReady() {
         int latest = -1;
         long pts = 0;
         for (;;) {
@@ -127,6 +133,11 @@ public final class SurfaceDecoder implements AutoCloseable {
             if (sample != null) sample.ready = System.nanoTime();
             decoder.releaseOutputBuffer(latest, true);
         }
+    }
+
+    public synchronized void drain() {
+        if (closed) return;
+        drainReady();
         if (System.nanoTime() < drainUntil) {
             for (Sample sample : samples.values()) {
                 if (sample.ready == 0) {

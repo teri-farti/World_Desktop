@@ -10,7 +10,11 @@ use tokio::{
     task::JoinHandle,
 };
 type Record = (Channel, Vec<u8>);
-type Write = (Record, oneshot::Sender<io::Result<()>>);
+struct Write {
+    view: Option<Vec<u8>>,
+    record: Record,
+    ack: oneshot::Sender<io::Result<()>>,
+}
 pub struct Mux {
     endpoint: Option<quinn::Endpoint>,
     tx: mpsc::Sender<Write>,
@@ -128,8 +132,13 @@ fn start<R: AsyncRead + Send + Unpin + 'static, W: AsyncWrite + Send + Unpin + '
                     if write_record(&mut tx, Channel::Audio, &bytes).await.is_err() { break }
                 }
                 item = main_out.recv() => {
-                    let Some(((c, bytes), ack)) = item else { break };
-                    let result = write_record(&mut tx, c, &bytes).await;
+                    let Some(Write { view, record: (c, bytes), ack }) = item else { break };
+                    let result = async {
+                        if let Some(header) = view {
+                            write_record(&mut tx, Channel::ReliableControl, &header).await?;
+                        }
+                        write_record(&mut tx, c, &bytes).await
+                    }.await;
                     let failed = result.is_err();
                     let _ = ack.send(result);
                     if failed { break }
@@ -154,6 +163,27 @@ fn start<R: AsyncRead + Send + Unpin + 'static, W: AsyncWrite + Send + Unpin + '
     )
 }
 impl Mux {
+    /// One queue slot and one completion for both encrypted records. Ownership
+    /// passes to the writer, leaving the receive half available for input.
+    pub fn queue_view(
+        &mut self,
+        view: Vec<u8>,
+        video: Vec<u8>,
+    ) -> io::Result<oneshot::Receiver<io::Result<()>>> {
+        let (ack, done) = oneshot::channel();
+        self.tx
+            .try_send(Write {
+                view: Some(view),
+                record: (Channel::Video, video),
+                ack,
+            })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => io::ErrorKind::WouldBlock,
+                mpsc::error::TrySendError::Closed(_) => io::ErrorKind::BrokenPipe,
+            })?;
+        Ok(done)
+    }
+
     pub fn migrate(&self, local: std::net::SocketAddr) -> io::Result<()> {
         self.endpoint
             .as_ref()
@@ -165,7 +195,11 @@ impl Link for Mux {
     async fn send(&mut self, c: Channel, data: &[u8]) -> io::Result<()> {
         let (ack, rx) = oneshot::channel();
         self.tx
-            .send(((c, data.to_vec()), ack))
+            .send(Write {
+                view: None,
+                record: (c, data.to_vec()),
+                ack,
+            })
             .await
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
         rx.await.map_err(|_| io::ErrorKind::BrokenPipe)?

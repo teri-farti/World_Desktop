@@ -51,6 +51,12 @@ fn encode(p: &mut Pipeline, job: &Job) -> ResultOf<Encoded> {
     })
 }
 
+struct PendingWrite {
+    done: oneshot::Receiver<std::io::Result<()>>,
+    deadline: tokio::time::Instant,
+    ping: Option<u64>,
+}
+
 pub(super) struct Requests {
     pending: u8,
     limit: u8,
@@ -59,6 +65,8 @@ pub(super) struct Requests {
     started: Instant,
     worker: Option<SyncSender<Job>>,
     result: Option<oneshot::Receiver<ResultOf<Encoded>>>,
+    writing: Option<PendingWrite>,
+    deferred: Option<Message>,
     previous_rtt: Option<u32>,
     tcp_rtt: u32,
 }
@@ -74,6 +82,8 @@ impl Default for Requests {
             started: now,
             worker: None,
             result: None,
+            writing: None,
+            deferred: None,
             previous_rtt: None,
             tcp_rtt: 0,
         }
@@ -95,9 +105,11 @@ impl Requests {
         if nonce >> 56 != super::RTT_TAG || !(1..=10_000_000).contains(&rtt) {
             return;
         }
-        // A single slow Pong must not be interpreted by per-frame ABR
-        // as a sustained queue. React to two elevated samples in a row.
-        self.tcp_rtt = self.previous_rtt.replace(rtt).unwrap_or(rtt).min(rtt);
+        // Move only when two readings agree on the direction. An isolated
+        // fast Pong must not lower the ABR baseline so much that normal RTT
+        // looks like a queue. After a consumed spike, start at the lower end.
+        let previous = self.previous_rtt.replace(rtt).unwrap_or(rtt);
+        self.tcp_rtt = self.tcp_rtt.clamp(previous.min(rtt), previous.max(rtt));
     }
 
     fn consume_tcp_spike(&mut self, stats: &Telemetry) {
@@ -167,13 +179,40 @@ impl Requests {
         Ok(())
     }
 
+    pub fn track_write(&mut self, done: oneshot::Receiver<std::io::Result<()>>) {
+        debug_assert!(self.writing.is_none() && self.result.is_none());
+        self.writing = Some(PendingWrite {
+            done,
+            deadline: tokio::time::Instant::now() + Duration::from_secs(5),
+            ping: None,
+        });
+    }
+
     // Mux delivers whole records. Never cancel a partially consumed upload.
     pub async fn next(&mut self, peer: &mut Peer<wd_net::Mux>) -> ResultOf<Event> {
         loop {
+            let writing = self.writing.is_some();
+            if !writing {
+                if let Some(message) = self.deferred.take() {
+                    return Ok(Event::Command(message));
+                }
+            }
             let busy = self.result.is_some();
             let due = self.due;
             tokio::select! {
                 biased;
+                // Only the completion receiver is polled here. The writer owns
+                // the stream and continues even when input wins the select.
+                result = async {
+                    let write = self.writing.as_mut().unwrap();
+                    tokio::time::timeout_at(write.deadline, &mut write.done).await
+                }, if writing => {
+                    let write = self.writing.take().unwrap();
+                    result.map_err(error)?.map_err(error)?.map_err(error)?;
+                    if let Some(n) = write.ping {
+                        return Ok(Event::Command(Message::Ping(n)));
+                    }
+                }
                 ready = async { self.result.as_mut().unwrap().await }, if busy => {
                     self.result = None;
                     let encoded = ready.map_err(error)??;
@@ -191,12 +230,12 @@ impl Requests {
                 }
                 _ = async {
                     if due > Instant::now() { tokio::time::sleep_until(due.into()).await; }
-                }, if !busy && self.pending > 0 => {
+                }, if !busy && !writing && self.pending > 0 => {
                     self.pending -= 1;
                     let idr = std::mem::take(&mut self.idr);
                     return Ok(Event::Command(if idr { Message::RequestIdr } else { Message::NextFrame }));
                 }
-                message = peer.read() => match message.map_err(error)? {
+                message = peer.read(), if self.deferred.is_none() => match message.map_err(error)? {
                     request @ (Message::NextFrame | Message::RequestIdr) => {
                         if self.pending + u8::from(busy) >= self.limit {
                             return Err("Too many frame requests".into());
@@ -204,6 +243,14 @@ impl Requests {
                         self.pending += 1;
                         self.idr |= matches!(request, Message::RequestIdr);
                     }
+                    // A synchronous Pong would wait behind this same video.
+                    // The client has at most one outstanding heartbeat.
+                    Message::Ping(n) if writing && self.writing.as_ref().unwrap().ping.is_none() => {
+                        self.writing.as_mut().unwrap().ping = Some(n);
+                    }
+                    input @ (Message::Input(_) | Message::Disconnect) => return Ok(Event::Command(input)),
+                    // Keep upload blocks and any other ordered operations intact.
+                    other if writing => self.deferred = Some(other),
                     other => return Ok(Event::Command(other)),
                 }
             }
@@ -261,9 +308,16 @@ fn tcp_feedback_ignores_legacy_nonces_and_isolated_spikes() {
     for (sample, expected) in [
         (12_000, 12_000),
         (500_000, 12_000),
-        (11_000, 11_000),
-        (98_000, 11_000),
+        (11_000, 12_000),
+        (98_000, 12_000),
         (95_000, 95_000),
+        (60_000, 95_000),
+        (60_000, 60_000),
+        (24_000, 60_000),
+        (84_000, 60_000),
+        (60_000, 60_000),
+        (24_000, 60_000),
+        (23_000, 24_000),
     ] {
         video.feedback(super::heartbeat(1_800_000_000_000, sample));
         assert_eq!(video.tcp_rtt, expected);

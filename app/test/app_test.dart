@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -59,7 +60,92 @@ class _InputSession extends Live {
   }
 }
 
+class _SlowInput extends Live {
+  _SlowInput() : super('id', 'peer', {'Physical': 1}, {}, failWithError) {
+    control = true;
+  }
+  final blocked = Completer<void>();
+  final sent = <Json>[];
+
+  @override
+  Future<void> writeInput(String json) async {
+    sent.add(jsonDecode(json));
+    await blocked.future;
+  }
+}
+
 void main() {
+  test(
+    'stalled input keeps the latest position and exact drag edges',
+    () async {
+      final live = _SlowInput();
+      addTearDown(live.dispose);
+      Json pointer(int x, int buttons) => {
+        'DesktopPointer': {'x': x, 'y': 10, 'buttons': buttons},
+      };
+      final first = live.input(pointer(1, 0));
+      await Future<void>.delayed(Duration.zero);
+      expect(live.sent, [pointer(1, 0)]);
+      for (var x = 2; x <= 500; x++) {
+        unawaited(live.input(pointer(x, 0)));
+      }
+      unawaited(live.input(pointer(501, 1)));
+      for (var x = 502; x <= 1000; x++) {
+        unawaited(live.input(pointer(x, 1)));
+      }
+      unawaited(live.input(pointer(1001, 0)));
+      final last = live.input(pointer(1002, 0));
+      live.blocked.complete();
+      await first;
+      await last;
+      expect(live.sent, [
+        pointer(1, 0),
+        pointer(500, 0),
+        pointer(501, 1),
+        pointer(1000, 1),
+        pointer(1001, 0),
+        pointer(1002, 0),
+      ]);
+    },
+  );
+
+  test(
+    'relative motion preserves totals, wheel order and host bounds',
+    () async {
+      final live = _SlowInput();
+      addTearDown(live.dispose);
+      Json move(int dx, int dy) => {
+        'Mouse': {'dx': dx, 'dy': dy, 'buttons': 0},
+      };
+      for (var i = 0; i < 250; i++) {
+        unawaited(live.input(move(2, -3)));
+      }
+      unawaited(live.input({'Wheel': 120}));
+      unawaited(live.input(move(32768, 0)));
+      final done = live.input(move(1, 2));
+      live.blocked.complete();
+      await done;
+      expect(live.sent, [
+        move(500, -750),
+        {'Wheel': 120},
+        move(32768, 0),
+        move(1, 2),
+      ]);
+    },
+  );
+
+  test('pending motion is discarded when control is lost', () async {
+    final live = _SlowInput();
+    addTearDown(live.dispose);
+    final done = live.input({
+      'DesktopPointer': {'x': 1, 'y': 2, 'buttons': 0},
+    });
+    live.control = false;
+    live.blocked.complete();
+    await done;
+    expect(live.sent, isEmpty);
+  });
+
   testWidgets('latency preset refreshes fields and keeps device options', (
     t,
   ) async {
